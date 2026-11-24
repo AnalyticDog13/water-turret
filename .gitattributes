@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep Linux line endings: these files are copied to the Raspberry Pi
+*.py text eol=lf
+*.sh text eol=lf
