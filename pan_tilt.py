@@ -53,10 +53,11 @@ def control(screen):
             pan_angle = move(PAN, pan_angle + STEP)
         elif key == ord('d'):
             pan_angle = move(PAN, pan_angle - STEP)
+        # Decreasing the tilt angle tilts the turret UP.
         elif key == ord('w'):
-            tilt_angle = move(TILT, tilt_angle + STEP)
-        elif key == ord('s'):
             tilt_angle = move(TILT, tilt_angle - STEP)
+        elif key == ord('s'):
+            tilt_angle = move(TILT, tilt_angle + STEP)
         elif key == ord('q'):
             break
 
