@@ -27,7 +27,10 @@ Pipeline (each frame)
 2. Motion mask  : |frame - background| on a half-resolution, blurred copy.
                   The background is a running average learned at startup
                   that keeps adapting slowly, EXCEPT around the tracked
-                  target, so a target that stops moving is not absorbed.
+                  target, so a target that pauses briefly is not absorbed.
+                  A target that stays still longer than stationary_timeout_s
+                  is released and absorbed into the background immediately
+                  (so a newly placed static object can't hold the lock).
 3. Candidates   : contours of (color AND motion), filtered by area,
                   roundness (fill ratio) and aspect ratio.
 4. Tracking     : constant-velocity Kalman filter. Candidates are
@@ -99,6 +102,8 @@ class TrackerConfig:
     size_weight: float = 4.0          # cost penalty per (log radius ratio)^2
     confirm_hits: int = 3             # consecutive detections needed to confirm a new target
     lost_timeout_s: float = 0.75      # coast this long after the last detection, then give up
+    stationary_timeout_s: float = 1.5 # release a target that hasn't moved for this long (0 = never)
+    stationary_move_px: float = 10.0  # "hasn't moved" = stayed within this many px
     history_len: int = 10             # frames used for the "detection history" confidence term
 
     # ---- Persistence helpers ----
@@ -222,6 +227,9 @@ class _Track:
         self.confirmed = cfg.confirm_hits <= 1
         self.last_seen = t
         self.history = deque([True], maxlen=cfg.history_len)
+        # Stationary check: where/when the target last moved more than stationary_move_px.
+        self.anchor = (cand.x, cand.y)
+        self.anchor_t = t
 
     @property
     def x(self) -> float:
@@ -309,7 +317,7 @@ class RedObjectTracker:
         self.masks = {"color": color, "motion": motion, "combined": combined}
         self.candidates = cands
 
-        status, match = self._step_tracking(cands, timestamp, dt, allow_new=not big_change)
+        status, match = self._step_tracking(cands, timestamp, dt, allow_new=not big_change, small=small)
         self._update_background(small, dt)
         return self._result(timestamp, status, t_start, match)
 
@@ -374,6 +382,14 @@ class RedObjectTracker:
             mask = self._learn_mask
         cv2.accumulateWeighted(small, self._bg, alpha, mask=mask)
 
+    def _absorb_into_background(self, small: np.ndarray, trk: "_Track") -> None:
+        """Instantly copy the current pixels around the target into the background model."""
+        s = self.cfg.motion_scale
+        mask = np.zeros(small.shape[:2], np.uint8)
+        r = (trk.radius * self.cfg.bg_freeze_margin + 10.0) * s
+        cv2.circle(mask, (int(trk.x * s), int(trk.y * s)), int(r) + 1, 255, -1)
+        np.copyto(self._bg, small, where=(mask > 0)[..., None])
+
     # ---- stage 3: candidates ---------------------------------------------
     def _find_candidates(self, mask: np.ndarray) -> list:
         c = self.cfg
@@ -394,7 +410,7 @@ class RedObjectTracker:
         return out
 
     # ---- stage 4: tracking -------------------------------------------------
-    def _step_tracking(self, cands: list, t: float, dt: float, allow_new: bool):
+    def _step_tracking(self, cands: list, t: float, dt: float, allow_new: bool, small: np.ndarray):
         """Returns (status, match) where match = (candidate, mahalanobis^2) or None."""
         cfg = self.cfg
         trk = self._track
@@ -409,6 +425,16 @@ class RedObjectTracker:
                 trk.hits += 1
                 trk.last_seen = t
                 trk.history.append(True)
+
+                if math.hypot(cand.x - trk.anchor[0], cand.y - trk.anchor[1]) > cfg.stationary_move_px:
+                    trk.anchor, trk.anchor_t = (cand.x, cand.y), t
+                elif cfg.stationary_timeout_s > 0 and t - trk.anchor_t >= cfg.stationary_timeout_s:
+                    # Hasn't moved for too long: probably a new static object in the scene.
+                    # Release it and paint it into the background so it isn't re-acquired.
+                    self._absorb_into_background(small, trk)
+                    self._track = None
+                    return SEARCHING, None
+
                 if not trk.confirmed and trk.hits >= cfg.confirm_hits:
                     trk.confirmed = True
                 return (TRACKING if trk.confirmed else ACQUIRING), best

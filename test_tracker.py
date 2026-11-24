@@ -155,17 +155,49 @@ def test_removal_then_reacquisition():
     return f"LOST for {lost_for:.2f}s then SEARCHING; reacquired as new track {r.track_id}"
 
 
-def test_stationary_target_not_absorbed():
+def test_brief_pause_keeps_target():
     sc, tr = Scene(5), RedObjectTracker()
     learn(tr, sc)
     r = _track_then(tr, sc, 0.5, lambda s: (250 + 200 * s, 240, 14))
     assert r.status == TRACKING
-    xs, ys = r.x, r.y
-    for _ in range(int(8 * FPS)):                       # 8 s stopped (> background time constant)
+    tid, xs, ys = r.track_id, r.x, r.y
+    for _ in range(int(1.0 * FPS)):                     # pause 1.0 s (< 1.5 s timeout)
         r = tr.update(sc.frame([(xs, ys, 14)]), sc.tick())
-        assert r.status == TRACKING, f"dropped stationary target: {r.status}"
-    assert math.hypot(r.vx, r.vy) < 5, f"stationary velocity {r.vx:.1f},{r.vy:.1f}"
-    return "still TRACKING after 8 s stationary, |v| < 5 px/s"
+        assert r.status == TRACKING, f"dropped briefly paused target: {r.status}"
+    r = _track_then(tr, sc, 0.3, lambda s: (xs + 200 * s, ys, 14))
+    assert r.status == TRACKING and r.track_id == tid
+    return "kept same target through a 1.0 s pause"
+
+
+def test_stationary_target_released_and_not_reacquired():
+    sc, tr = Scene(10), RedObjectTracker()
+    learn(tr, sc)
+    r = _track_then(tr, sc, 0.5, lambda s: (250 + 200 * s, 240, 14))
+    assert r.status == TRACKING
+    tid, xs, ys = r.track_id, r.x, r.y
+    t_stop, released_at = sc.t, None
+    for _ in range(int(5 * FPS)):                       # stays still for 5 s
+        r = tr.update(sc.frame([(xs, ys, 14)]), sc.tick())
+        if released_at is None and r.status == SEARCHING:
+            released_at = sc.t - t_stop
+        if released_at is not None:
+            assert r.status == SEARCHING, f"re-acquired the static object: {r.status}"
+    assert released_at is not None and 1.4 < released_at < 1.8, f"released at {released_at}"
+    r = _track_then(tr, sc, 0.3, lambda s: (xs + 200 * s, ys - 100 * s, 14))   # it moves again
+    assert r.status == TRACKING and r.track_id != tid
+    return f"released after {released_at:.2f}s still, stayed SEARCHING, re-acquired when moved"
+
+
+def test_new_static_object_does_not_hold_lock():
+    sc, tr = Scene(11), RedObjectTracker()
+    learn(tr, sc)
+    statuses = []
+    for _ in range(int(4 * FPS)):                       # red object placed in the scene and left there
+        r = tr.update(sc.frame([(420, 330, 16)]), sc.tick())
+        statuses.append(r.status)
+    assert statuses[-1] == SEARCHING and all(s == SEARCHING for s in statuses[-int(2 * FPS):]), \
+        "new static object still locked"
+    return f"locked for {sum(s != SEARCHING for s in statuses) / FPS:.2f}s, then released for good"
 
 
 def test_second_moving_object_does_not_steal_track():
