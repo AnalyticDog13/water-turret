@@ -2,7 +2,7 @@
 color_tracker.py - Live red-ball tracker: camera capture + display.
 
 All detection/tracking logic lives in tracker.py. This file only:
-  1. grabs frames from the Arducam (rotated 180 deg, 640x480),
+  1. grabs frames from the Arducam (640x480; see CAMERA_UPSIDE_DOWN),
   2. passes each frame and its sensor timestamp to RedObjectTracker,
   3. draws the result.
 
@@ -27,6 +27,10 @@ from tracker import LOST, TRACKING, RedObjectTracker
 WIDTH, HEIGHT = 640, 480
 WINDOW = "Red Object Tracker"
 
+# Set True if the camera is physically mounted upside down (rotates the image 180 deg).
+# Checked 2026-11-23: camera is now mounted right side up.
+CAMERA_UPSIDE_DOWN = False
+
 STATUS_COLORS = {            # BGR
     "LEARNING": (0, 200, 255),
     "SEARCHING": (200, 200, 200),
@@ -43,7 +47,7 @@ def open_camera() -> Picamera2:
         # so the frame can go straight to cv2 without a color conversion.
         config = picam2.create_preview_configuration(
             main={"size": (WIDTH, HEIGHT), "format": "RGB888"},
-            transform=Transform(hflip=1, vflip=1),   # camera is mounted upside down
+            transform=Transform(hflip=1, vflip=1) if CAMERA_UPSIDE_DOWN else Transform(),
         )
         picam2.configure(config)
         picam2.start()

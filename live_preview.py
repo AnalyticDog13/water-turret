@@ -1,12 +1,14 @@
 from picamera2 import Picamera2, Preview
 from libcamera import Transform
 
+# Set True if the camera is physically mounted upside down (rotates the image 180 deg).
+CAMERA_UPSIDE_DOWN = False
+
 camera = Picamera2()
 
-# Configure live video with 180-degree rotation
 config = camera.create_preview_configuration(
     main={"size": (1280, 720)},
-    transform=Transform(hflip=1, vflip=1)
+    transform=Transform(hflip=1, vflip=1) if CAMERA_UPSIDE_DOWN else Transform()
 )
 
 camera.configure(config)
