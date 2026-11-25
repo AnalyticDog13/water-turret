@@ -25,13 +25,21 @@ collaborator can pick up from here.
 | Breadboard (optional) | `mini breadboard` | |
 | Second camera | `Raspberry Pi Camera Module 3 Wide` | Plus a Pi 5 22-pin camera cable |
 
-## Laser switching circuit (low-side NPN)
+**Status (2026-11-25):** Quarton VLM-650-03 LPT (Class 2) ordered, **arriving Friday 2026-11-27**.
+On hand: **2N2222A** transistor (TO-92, marked "2N 2222A 1726") and 3 × 220 Ω resistors.
+(A TMP36GZ in the parts bin is a temperature sensor, not a transistor. Don't use it here.)
+
+## Laser switching circuit (low-side NPN), the build we're doing
 ```
-Pi 5V (pin 2) ─────────── laser RED (+)
-                          laser BLACK (−) ── transistor COLLECTOR
-Pi GPIO17 (pin 11) ── 1kΩ ── transistor BASE
-Pi GND (pin 6) ─────────────── transistor EMITTER
+Pi 5V (pin 2) ──────────────────────────── laser RED (+)
+                                           laser BLACK (−) ── 2N2222A COLLECTOR
+Pi GPIO17 (pin 11) ── 220Ω ── 220Ω ── 220Ω ── 2N2222A BASE
+Pi GND (pin 6) ─────────────────────────── 2N2222A EMITTER
 ```
+- Base resistor = 3 × 220 Ω in series = 660 Ω, so base current ≈ (3.3 − 0.7) / 660 ≈ 3.9 mA. That fully saturates the transistor for the ~25 mA laser and is well under the GPIO limit. (1 kΩ was the original spec. Anything from ~470 Ω to 2 kΩ works.)
+- Optional: a 10 kΩ pull-down from base to GND keeps the laser off while the pin is undriven. GPIO17 already defaults to an internal pull-down, so it's skipped for now.
+- 2N2222A TO-92 leg order is usually E-B-C (flat side facing you, legs down). Verify with a multimeter in diode mode: base to each outer leg ≈ 0.6–0.7 V, and the slightly higher reading is the emitter.
+- Wire with the Pi shut down. Point the laser at a wall before the first power-on.
 - Why a transistor: GPIO pins are 3.3 V and should source no more than ~16 mA. The laser needs ~25 mA.
 - Avoid pins 3/5 (I²C, used by the servo driver).
 - Confirm the 2N2222 E/B/C leg order from its datasheet. It varies by variant.
