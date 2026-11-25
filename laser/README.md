@@ -9,6 +9,13 @@ for the full calibration design.
 
 Build photos go in [`photos/`](photos/).
 
+> **Before building:** double-check this circuit against the actual parts in hand:
+> the laser's datasheet (wire colors, voltage, current), the transistor's printed
+> part number and leg order, and the resistor values. If anything differs, **update
+> the circuit diagram and parts table in this file (and in
+> [`../docs/CALIBRATION_PLAN.md`](../docs/CALIBRATION_PLAN.md)) before wiring**, so
+> the docs always match what's actually built.
+
 ---
 
 ## Parts
