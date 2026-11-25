@@ -48,11 +48,11 @@ def control(screen):
 
         key = screen.getch()
 
-        # Increasing the pan angle turns the turret LEFT as seen from behind the camera.
+        # Decreasing the pan angle turns the turret LEFT.
         if key == ord('a'):
-            pan_angle = move(PAN, pan_angle + STEP)
-        elif key == ord('d'):
             pan_angle = move(PAN, pan_angle - STEP)
+        elif key == ord('d'):
+            pan_angle = move(PAN, pan_angle + STEP)
         # Decreasing the tilt angle tilts the turret UP.
         elif key == ord('w'):
             tilt_angle = move(TILT, tilt_angle - STEP)
