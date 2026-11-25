@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Fire the water valve for N milliseconds.
+
+Wiring: GPIO27 (pin 13) -> MOSFET module trigger, pin 14 -> module GND.
+Optional --laser flashes the laser on GPIO17 at the same instant, as a
+slow-mo timing marker for measuring command-to-water delay.
+"""
+import argparse
+import time
+
+from gpiozero import OutputDevice
+
+VALVE_PIN = 27
+LASER_PIN = 17
+MAX_MS = 1000
+
+
+def main():
+    p = argparse.ArgumentParser(description="Fire the water valve.")
+    p.add_argument("ms", type=int, help=f"burst length in ms (1-{MAX_MS})")
+    p.add_argument("--count", type=int, default=1, help="number of bursts")
+    p.add_argument("--gap", type=float, default=1.0, help="seconds between bursts")
+    p.add_argument("--laser", action="store_true", help="flash laser (GPIO17) with each burst")
+    p.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
+    a = p.parse_args()
+
+    if not 1 <= a.ms <= MAX_MS:
+        p.error(f"ms must be 1-{MAX_MS}")
+    if a.count < 1:
+        p.error("count must be >= 1")
+
+    valve = OutputDevice(VALVE_PIN, active_high=True, initial_value=False)
+    laser = OutputDevice(LASER_PIN, active_high=True, initial_value=False) if a.laser else None
+    try:
+        if not a.yes:
+            input(f"Fire {a.count} x {a.ms} ms? Area clear? Enter to fire, Ctrl-C to abort: ")
+        for i in range(a.count):
+            if i:
+                time.sleep(a.gap)
+            t0 = time.perf_counter()
+            if laser:
+                laser.on()
+            valve.on()
+            time.sleep(a.ms / 1000)
+            valve.off()
+            if laser:
+                laser.off()
+            print(f"burst {i + 1}: {(time.perf_counter() - t0) * 1000:.1f} ms")
+    except KeyboardInterrupt:
+        print("\naborted")
+    finally:
+        valve.off()
+        valve.close()
+        if laser:
+            laser.off()
+            laser.close()
+
+
+if __name__ == "__main__":
+    main()
