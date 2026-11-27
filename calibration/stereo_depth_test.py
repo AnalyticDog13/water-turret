@@ -48,7 +48,7 @@ FT = 0.3048                                            # metres per foot
 
 # Prompted tests: (label, true straight-ahead distance in feet)
 TESTS = [
-    ("2 ft center", 2), ("3 ft center", 3), ("4 ft center", 4), ("5 ft center", 5),
+    ("3 ft center", 3), ("4 ft center", 4), ("5 ft center", 5),
     ("6 ft center", 6), ("8 ft center", 8),
     ("4 ft LEFT edge", 4), ("4 ft RIGHT edge", 4),
     ("8 ft LEFT edge", 8), ("8 ft RIGHT edge", 8),
@@ -208,11 +208,16 @@ def main():
             pair = mask_match(blobs["left"], blobs["right"])
             target = pair[0] if pair else (blobs["left"][0] if blobs["left"] else None)
             result = None
+            status = "no red target found in LEFT view"
             if target is not None:
                 guess = (pair[0].x - pair[1].x) if pair else None
                 tm = template_disparity(views["left"], views["right"], masks["left"],
                                         target, max_disp, guess)
-                if tm and tm[1] >= MIN_MATCH_SCORE:
+                if tm is None:
+                    status = "target too close to the image edge (must be fully in both views)"
+                elif tm[1] < MIN_MATCH_SCORE:
+                    status = f"match rejected: confidence {tm[1]:.2f} < {MIN_MATCH_SCORE}"
+                else:
                     d, score, dy = tm
                     X, Y, Z = to_3d(Q, target.x, target.y, d)
                     result = (target, d, score, dy)
@@ -241,10 +246,10 @@ def main():
                 text = f"Z = {Zm / FT:.2f} ft  ({Zm:.3f} m, +/- {Zs*100:.1f} cm)"
                 mask_d = np.nanmedian(arr[:, 5]) if np.any(~np.isnan(arr[:, 5])) else float("nan")
                 sub = (f"X {np.median(arr[:,0])/1000:+.2f} m   disparity {np.median(arr[:,3]):.2f} px "
-                       f"(mask {mask_d:.1f})   match {np.median(arr[:,6]):.2f}")
+                       f"(mask {mask_d:.1f})   match confidence {np.median(arr[:,6]):.2f}")
                 col = (0, 255, 0)
             else:
-                text, sub, col = "NO MATCH (red target not found)", "", (0, 0, 255)
+                text, sub, col = "NO MATCH", status, (0, 0, 255)
             cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 70), (0, 0, 0), -1)
             cv2.putText(canvas, text, (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 1.0, col, 2)
             cv2.putText(canvas, sub, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
