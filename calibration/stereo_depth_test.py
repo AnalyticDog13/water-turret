@@ -24,6 +24,7 @@ U = undo last log, L = re-lock exposure, Q = quit (results table + CSV).
 
 Run on the Pi:
     cd ~/projects/water-turret && ~/water-turret-env/bin/python calibration/stereo_depth_test.py
+    (add  --start 6  to begin at the "6 ft" test)
 
 Camera + display only. No servos, no GPIO.
 """
@@ -167,6 +168,16 @@ def to_3d(Q, x, y, d):
 
 
 def main():
+    # Optional: start partway through the test list, e.g. "--start 6" or "--start '8 ft LEFT'"
+    global TESTS
+    if "--start" in sys.argv:
+        want = sys.argv[sys.argv.index("--start") + 1].lower()
+        want = want if "ft" in want else f"{want} ft"
+        idx = next((i for i, (label, _) in enumerate(TESTS) if label.lower().startswith(want)), None)
+        if idx is None:
+            sys.exit(f"No test starting with '{want}'. Tests: {[l for l, _ in TESTS]}")
+        TESTS = TESTS[idx:]
+        print(f"Starting at test: {TESTS[0][0]}")
     maps, Q, f_px, baseline_mm = load_calibration()
     max_disp = f_px * baseline_mm / (MIN_Z_M * 1000)
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
