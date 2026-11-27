@@ -1,10 +1,10 @@
 """Stereo calibration capture: save checkerboard image pairs from both cameras.
 
 Shows both cameras side by side, detects the checkerboard live, and saves a
-pair of raw images when you press SPACE, but only if the board is found in
+pair of raw images when you middle-click (or press SPACE), but only if the board is found in
 BOTH cameras and is being held still.
 
-Controls:  SPACE = save pair   U = undo last pair   Q = quit
+Controls:  MIDDLE MOUSE CLICK (or SPACE) = save pair   U = undo last pair   Q = quit
 
 Run on the Pi (desktop session, not over plain SSH):
     cd ~/projects/water-turret && ~/water-turret-env/bin/python calibration/stereo_capture.py
@@ -39,6 +39,7 @@ STILL_PX = 1.0                   # max corner movement between frames to count a
 STILL_FRAMES = 3                 # need this many consecutive still frames
 
 OUT_ROOT = Path(__file__).resolve().parent / "captures"
+WINDOW = "Stereo capture (middle-click = save, U = undo, Q = quit)"
 FIND_FLAGS = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
 
 
@@ -129,8 +130,17 @@ def main():
     msg, msg_until = "", 0.0
     first_meta = {}
 
-    print(f"Saving to {session}\nSPACE = save pair, U = undo, Q = quit")
+    print(f"Saving to {session}\nMiddle-click (or SPACE) = save pair, U = undo, Q = quit")
     pool = ThreadPoolExecutor(max_workers=2)
+
+    clicked = {"save": False}
+
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_MBUTTONDOWN:
+            clicked["save"] = True
+
+    cv2.namedWindow(WINDOW)
+    cv2.setMouseCallback(WINDOW, on_mouse)
     try:
         while True:
             frames, ts, corners, ready = {}, {}, {}, {}
@@ -153,12 +163,14 @@ def main():
             if time.time() < msg_until:
                 cv2.putText(canvas, msg, (FRAME_SIZE[0] - 150, FRAME_SIZE[1] - 15),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-            cv2.imshow("Stereo capture (SPACE save, U undo, Q quit)", canvas)
+            cv2.imshow(WINDOW, canvas)
 
             key = cv2.waitKey(1) & 0xFF
             if key == ord("q"):
                 break
-            if key == ord(" "):
+            save_requested = key == ord(" ") or clicked["save"]
+            clicked["save"] = False
+            if save_requested:
                 if ready["left"] and ready["right"]:
                     idx = len(pairs)
                     rec = {"index": idx, "dt_ms": round(abs(ts["left"] - ts["right"]) * 1000, 1)}
@@ -180,8 +192,7 @@ def main():
                     coverage[side].pop()
                 msg, msg_until = f"undid #{rec['index']}", time.time() + 1.0
                 print(f"removed pair {rec['index']}")
-            if cv2.getWindowProperty("Stereo capture (SPACE save, U undo, Q quit)",
-                                     cv2.WND_PROP_VISIBLE) < 1:
+            if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
         pool.shutdown()
