@@ -6,6 +6,7 @@ Optional --laser flashes the laser on GPIO17 at the same instant, as a
 slow-mo timing marker for measuring command-to-water delay.
 """
 import argparse
+import subprocess
 import time
 
 from gpiozero import OutputDevice
@@ -54,6 +55,22 @@ def main():
         if laser:
             laser.off()
             laser.close()
+        hold_low(VALVE_PIN)
+        if laser:
+            hold_low(LASER_PIN)
+
+
+def hold_low(pin):
+    """Keep the pin driven LOW after exit.
+
+    gpiozero's close() releases the pin as a floating input. The MOSFET
+    module's own pull-down should keep the valve shut, but driving the
+    pin low is a guarantee.
+    """
+    try:
+        subprocess.run(["pinctrl", "set", str(pin), "op", "dl"], check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"warning: could not hold GPIO{pin} low ({e})")
 
 
 if __name__ == "__main__":
