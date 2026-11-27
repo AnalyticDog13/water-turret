@@ -86,7 +86,12 @@ def find_corners(gray, scale=0.5):
     """
     small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     found, corners = cv2.findChessboardCorners(small, PATTERN, FIND_FLAGS)
-    return corners / scale if found else None
+    if found:
+        return corners / scale
+    # Far away, the squares are too small at half resolution: retry at full res
+    # (slower, ~90 ms, so the preview drops to ~10 fps only while this happens).
+    found, corners = cv2.findChessboardCorners(gray, PATTERN, FIND_FLAGS)
+    return corners if found else None
 
 
 class Stillness:
