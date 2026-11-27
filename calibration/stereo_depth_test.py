@@ -9,7 +9,7 @@ Uses the saved stereo calibration (stereo_calib.npz). Each frame:
   4. disparity d = x_left - x_right  ->  3D point via the Q matrix:
      Z = f * B / d   (distance straight ahead of the left camera).
 
-Test procedure: place the target at each prompted distance (tape measure from
+Test procedure: place the target at each prompted distance (in FEET) (tape measure from
 the front of the camera lenses to the front face of the target, straight
 ahead), wait for the reading to settle, press SPACE or middle-click to log.
 U = undo last log, Q = quit (prints a results table, saves a CSV).
@@ -36,7 +36,8 @@ from stereo_capture import (FRAME_SIZE, LEFT_CAM, LENS_POSITION,  # noqa: E402
 
 CALIB = HERE / "stereo_calib.npz"
 OUT_DIR = HERE / "captures"
-DISTANCES_M = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0]  # prompted test distances
+DISTANCES_FT = [2, 3, 4, 5, 6, 8, 10, 13, 16]         # prompted test distances (feet)
+FT = 0.3048                                            # metres per foot
 MAX_ROW_DIFF_PX = 8.0        # left/right blobs must be on (nearly) the same row
 MAX_SIZE_RATIO = 1.6         # and about the same size
 SMOOTH_S = 1.0               # readout = median over the last second
@@ -141,13 +142,13 @@ def main():
                          (0, 255, 255), 1)
 
             next_i = len(logs)
-            prompt = (f"place at {DISTANCES_M[next_i]:.1f} m, then log"
-                      if next_i < len(DISTANCES_M) else "all distances logged (extra logs OK)")
+            prompt = (f"place at {DISTANCES_FT[next_i]} ft, then log"
+                      if next_i < len(DISTANCES_FT) else "all distances logged (extra logs OK)")
             if history:
                 arr = np.array([h[1:] for h in history])
                 Zm = float(np.median(arr[:, 2])) / 1000
                 Zs = float(np.std(arr[:, 2])) / 1000
-                text = f"Z = {Zm:.3f} m  (+/- {Zs*100:.1f} cm)"
+                text = f"Z = {Zm / FT:.2f} ft  ({Zm:.3f} m, +/- {Zs*100:.1f} cm)"
                 sub = (f"X {np.median(arr[:,0])/1000:+.2f} m  Y {np.median(arr[:,1])/1000:+.2f} m  "
                        f"disparity {np.median(arr[:,3]):.1f} px  row diff {np.median(arr[:,4]):+.1f} px")
                 col = (0, 255, 0)
@@ -170,8 +171,10 @@ def main():
                 clicked["log"] = False
                 if len(history) >= 5:
                     arr = np.array([h[1:] for h in history])
-                    true_m = DISTANCES_M[len(logs)] if len(logs) < len(DISTANCES_M) else None
+                    true_ft = DISTANCES_FT[len(logs)] if len(logs) < len(DISTANCES_FT) else None
+                    true_m = round(true_ft * FT, 4) if true_ft is not None else None
                     rec = {
+                        "true_ft": true_ft,
                         "true_m": true_m,
                         "measured_m": round(float(np.median(arr[:, 2])) / 1000, 4),
                         "std_cm": round(float(np.std(arr[:, 2])) / 10, 2),
@@ -182,8 +185,8 @@ def main():
                         "samples": len(arr),
                     }
                     logs.append(rec)
-                    msg = f"logged {rec['measured_m']:.3f} m"
-                    print(f"log {len(logs)}: true {true_m} m, measured {rec['measured_m']:.3f} m "
+                    msg = f"logged {rec['measured_m'] / FT:.2f} ft"
+                    print(f"log {len(logs)}: true {true_ft} ft = {true_m} m, measured {rec['measured_m']:.3f} m "
                           f"(+/- {rec['std_cm']:.1f} cm), disparity {rec['disparity_px']} px")
                 else:
                     msg = "no steady reading yet"
@@ -205,14 +208,16 @@ def main():
             w.writeheader()
             w.writerows(logs)
         print(f"\nSaved {out}\n")
-        print(f"{'true m':>7} {'measured m':>11} {'error cm':>9} {'error %':>8} {'noise cm':>9}")
+        print(f"{'true ft':>7} {'true m':>7} {'meas ft':>8} {'meas m':>7} {'err cm':>7} "
+              f"{'err in':>7} {'err %':>6} {'noise cm':>8}")
         for r in logs:
             if r["true_m"] is None:
-                print(f"{'-':>7} {r['measured_m']:>11.3f}")
+                print(f"{'-':>7} {'-':>7} {r['measured_m'] / FT:>8.2f} {r['measured_m']:>7.3f}")
                 continue
             err = (r["measured_m"] - r["true_m"]) * 100
-            print(f"{r['true_m']:>7.2f} {r['measured_m']:>11.3f} {err:>+9.1f} "
-                  f"{err / r['true_m']:>+8.1f} {r['std_cm']:>9.1f}")
+            print(f"{r['true_ft']:>7} {r['true_m']:>7.3f} {r['measured_m'] / FT:>8.2f} "
+                  f"{r['measured_m']:>7.3f} {err:>+7.1f} {err / 2.54:>+7.1f} "
+                  f"{err / r['true_m']:>+6.1f} {r['std_cm']:>8.1f}")
 
 
 if __name__ == "__main__":
