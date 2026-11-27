@@ -58,13 +58,13 @@ the command-to-water delay is measured on slow-mo video.**
  MOSFET module OUT− ──────┴────────────── valve wire B
 
  Pi pin 13 (GPIO27) ──────────────────────── MOSFET module TRIG / PWM / SIG
- Pi pin 14 (GND)    ──────────────────────── MOSFET module GND (signal side)
+ Pi pin 9 (GND)     ──────────────────────── MOSFET module GND (signal side)
 ```
 
 - **Why a MOSFET:** a Pi pin gives 3.3 V and a few mA. The valve needs 12 V at roughly 0.5–1.5 A. The pin just tells the MOSFET to connect the valve to 12 V.
 - **Why the diode:** a coil fights being switched off and throws a spike of tens of volts backwards. The diode gives that spike a loop to die in. **Backwards diode = dead short across 12 V the moment you fire** (fuse blows, MOSFET may die). Stripe goes to **+**.
 - **Common ground:** the Pi's GND must connect to the module's signal GND, or the trigger signal has no reference. (On D4184 modules the signal GND and VIN− are the same net.)
-- **Why GPIO27 (pin 13):** GPIO17 is the laser, GPIO2/3 (pins 3/5) are the I²C bus for the PCA9685. GPIO27 defaults to **pull-down** at boot, so the valve stays shut while the Pi boots. Pin 14 is the GND right next to it.
+- **Why GPIO27 (pin 13):** GPIO17 is the laser, GPIO2/3 (pins 3/5) are the I²C bus for the PCA9685. GPIO27 defaults to **pull-down** at boot, so the valve stays shut while the Pi boots. Any GND pin works (as built: pin 9).
 - **Arm switch** sits in the 12 V line, so "disarmed" is a hardware guarantee, not a software one.
 - The solenoid coil has **no polarity**: wire A/B can go either way. The diode does have polarity.
 
@@ -75,7 +75,7 @@ the command-to-water delay is measured on slow-mo video.**
 3. [ ] **Power click with water.** Briefly touch 12 V again: water fires; release: it stops cleanly. If it dribbles or won't open, the valve may be pilot-operated (needs pressure / opens slow); check the label.
 4. [ ] **Shut down the Pi** (`sudo shutdown -h now`), unplug it, and **disarm**.
 5. [ ] **Wire the MOSFET + diode + Pi** (section 2). Valve output can be pointed into a bucket.
-6. [ ] Double-check: diode stripe toward OUT+/12V+, Pi on pin 13 + pin 14, nothing bridges 12 V to the Pi.
+6. [ ] Double-check: diode stripe toward OUT+/12V+, Pi on pin 13 + pin 9 (any GND pin works), nothing bridges 12 V to the Pi.
 7. [ ] **Dry fire test** (spigot off, armed): `python3 fire.py 200 --yes`. Listen for the click. Module LED (if it has one) flashes.
 8. [ ] **Wet fire test** (spigot on, aimed somewhere safe): bursts of 100, 200, 300 ms.
 9. [ ] **Measure delay:** film side-on in slow-mo (240 fps) with `fire.py --laser` so the laser flashes at the exact moment the command goes out. Count frames from laser-on to water leaving the nozzle: delay = frames ÷ 240.

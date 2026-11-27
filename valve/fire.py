@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fire the water valve for N milliseconds.
 
-Wiring: GPIO27 (pin 13) -> MOSFET module trigger, pin 14 -> module GND.
+Wiring: GPIO27 (pin 13) -> MOSFET module trigger, pin 9 (GND) -> module GND.
 Optional --laser flashes the laser on GPIO17 at the same instant, as a
 slow-mo timing marker for measuring command-to-water delay.
 """
