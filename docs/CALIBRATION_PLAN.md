@@ -34,7 +34,7 @@ On hand: **2N2222A** transistor (TO-92, marked "2N 2222A 1726") and 3 × 220 Ω 
 Pi 5V (pin 2) ──────────────────────────── laser RED (+)
                                            laser BLACK (−) ── 2N2222A COLLECTOR
 Pi GPIO17 (pin 11) ── 220Ω ── 220Ω ── 220Ω ── 2N2222A BASE
-Pi GND (pin 6) ─────────────────────────── 2N2222A EMITTER
+Pi GND (pin 14) ────────────────────────── 2N2222A EMITTER
 ```
 - Base resistor = 3 × 220 Ω in series = 660 Ω, so base current ≈ (3.3 − 0.7) / 660 ≈ 3.9 mA. That fully saturates the transistor for the ~25 mA laser and is well under the GPIO limit. (1 kΩ was the original spec. Anything from ~470 Ω to 2 kΩ works.)
 - Optional: a 10 kΩ pull-down from base to GND keeps the laser off while the pin is undriven. GPIO17 already defaults to an internal pull-down, so it's skipped for now.
