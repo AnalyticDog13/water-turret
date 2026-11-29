@@ -59,6 +59,9 @@ GRID_MAX = 50
 SEC_PER_POINT = 1.6              # measured: move + settle + laser off/on capture
 SETTLE_S = 0.8                   # wait after a move before capturing
 APPROACH_DEG = 3.0               # always approach a target from the same side (backlash)
+APPROACH_PAUSE_S = 0.4           # let the servo REACH the approach point before the final
+                                 # move; without this, big jumps arrive from the wrong side
+                                 # (0.6-0.7 deg backlash/deadband, servo_repeat_test.py)
 RAMP_STEP_DEG = 2.0
 RAMP_DT = 0.02
 
@@ -94,6 +97,7 @@ class Turret:
         tilt = float(np.clip(tilt, *LIMITS))
         if approach:
             self._ramp(max(LIMITS[0], pan - APPROACH_DEG), max(LIMITS[0], tilt - APPROACH_DEG))
+            time.sleep(APPROACH_PAUSE_S)
         self._ramp(pan, tilt)
 
     def _ramp(self, pan, tilt):
