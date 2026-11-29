@@ -109,7 +109,7 @@ def main():
     ok = abs(med) < PASS_MEDIAN_PX and p90 < PASS_P90_PX
     print(f"feature matches: {len(dy)}")
     print(f"row error: median {med:+.2f} px, 90% within {p90:.2f} px, {within1:.0f}% within 1 px")
-    print(f"(at calibration: 0.29 px mean on the checkerboard. Pass: |median| < {PASS_MEDIAN_PX}, "
+    print(f"(at calibration: 0.14 px mean on the checkerboard. Pass: |median| < {PASS_MEDIAN_PX}, "
           f"90% < {PASS_P90_PX})")
     if board:
         rows, sq, z = board
