@@ -43,8 +43,12 @@ def main():
         print(f"pytorch imgsz {size}: {dt * 1000:.0f} ms/image", flush=True)
     for size in (320, 640):
         try:
-            path = pt.export(format="ncnn", imgsz=size, verbose=False)
-            nc = YOLO(path, task="detect")
+            import shutil
+            dest = MODEL_DIR / f"yolo11n_{size}_ncnn_model"      # one folder per size:
+            path = pt.export(format="ncnn", imgsz=size, verbose=False)  # the shape is fixed
+            shutil.rmtree(dest, ignore_errors=True)
+            shutil.move(path, dest)
+            nc = YOLO(str(dest), task="detect")
             dt, found = bench(nc, img, size)
             rows.append(("ncnn", size, dt, found))
             print(f"ncnn imgsz {size}: {dt * 1000:.0f} ms/image", flush=True)
