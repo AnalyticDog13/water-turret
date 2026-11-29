@@ -28,3 +28,4 @@ tracking/logs/
 tracking/models/
 tracking/recordings/
 recordings/
+tracking/target_color.json

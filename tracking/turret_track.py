@@ -14,6 +14,12 @@ Keys (click the window first):
     B      backlash correction on/off (to compare)
     H      save background (take the target out of view first, laser off), C clears it
     E      re-lock exposure
+    G      (optional) add a color sample: hold the target inside the circle in the middle
+           of the LEFT view and press G. Each G ADDS a sample (up to 5: e.g. sun, shade,
+           indoors); the target counts if it matches ANY sample. Without samples the
+           default bright-red detector is used. U = forget samples and size.
+    Always on: only ROUND blobs count, and once the real size is learned (automatically
+    from ~15 stereo readings) only blobs of the right pixel size for their distance.
     V      start/stop recording the window to tracking/recordings/ (video of exactly
            what's on screen, cropped to the program's view, real-time speed)
     N      start a new numbered run (to tell test paths apart in the log)
@@ -60,7 +66,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "calibration"))
 sys.path.insert(0, str(ROOT))
 import turret_model as tm                                                         # noqa: E402
-from stereo_depth_test import find_blobs, mask_match, template_disparity, to_3d   # noqa: E402
+from stereo_depth_test import (find_blobs, foreground, mask_match,                # noqa: E402
+                               template_disparity, to_3d)
 from tracker import RedObjectTracker                                              # noqa: E402
 from turret_calibrate import (CALIB_OUT, LIMITS, SETTLE_S, Laser, Stereo, Turret,  # noqa: E402
                               lock_exposure, measure_dot)
@@ -80,33 +87,106 @@ LOST_HOLD_S = 0.5                # target missing longer than this = "lost", hol
 COAST_S = 0.4                    # for shorter dropouts keep aiming at the predicted position
 LOG_DIR = ROOT / "tracking" / "logs"
 REC_DIR = ROOT / "tracking" / "recordings"
+COLOR_FILE = ROOT / "tracking" / "target_color.json"   # taught color + size (G)
+TEACH_R = 14                     # px: radius of the sampling circle for G
+SHAPE_MIN_FILL = 0.55            # blob area / enclosing circle area (a ball is ~0.8)
+SHAPE_MAX_ASPECT = 1.8           # bounding box long/short side (allows some motion blur)
+SIZE_TOL = (0.6, 1.7)            # measured radius / expected radius for its distance
+SIZE_SAMPLES = 15                # stereo readings averaged to learn the real size
+PREDICT_GATE_PX = 80             # prefer candidates this close to the predicted position
 REC_FPS = 20.0                   # video frame rate; frames are repeated/skipped to keep real time
 MIN_SCORE = 0.75
 MIN_SCORE_GUIDED = 0.6
 
 
-def find_target(views, trackers, max_disp, background):
-    """3D point (mm) and left-image (x, y, radius) of the red target, or (None, reason)."""
+def color_mask(frame, samples):
+    """Pixels matching ANY taught color sample (hue ranges may wrap around red)."""
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    mask = np.zeros(hsv.shape[:2], np.uint8)
+    for c in samples:
+        lo, hi, s, v = c["h_lo"], c["h_hi"], c["s_min"], c["v_min"]
+        if lo <= hi:
+            mask |= cv2.inRange(hsv, (lo, s, v), (hi, 255, 255))
+        else:
+            mask |= cv2.inRange(hsv, (lo, s, v), (179, 255, 255))
+            mask |= cv2.inRange(hsv, (0, s, v), (hi, 255, 255))
+    return cv2.morphologyEx(mask, cv2.MORPH_OPEN, _OPEN3)
+
+
+_OPEN3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+
+def teach_color(frame):
+    """Color range of whatever fills the circle in the middle of the view."""
+    h, w = frame.shape[:2]
+    circ = np.zeros((h, w), np.uint8)
+    cv2.circle(circ, (w // 2, h // 2), TEACH_R, 255, -1)
+    px = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)[circ > 0].astype(float)
+    px = px[px[:, 1] >= 60]                                   # colored pixels only
+    if len(px) < 0.4 * np.pi * TEACH_R ** 2:
+        return None, "not enough colored pixels in the circle (fill it with the target)"
+    ang = np.radians(px[:, 0] * 2)                            # hue is 0-179 = 0-358 deg
+    mean = np.degrees(np.arctan2(np.sin(ang).mean(), np.cos(ang).mean())) / 2 % 180
+    dev = (px[:, 0] - mean + 90) % 180 - 90
+    half = max(8.0, float(np.percentile(np.abs(dev), 95)) + 4.0)
+    return {"h_lo": int((mean - half) % 180), "h_hi": int(np.ceil((mean + half) % 180)),
+            "s_min": int(max(50, np.percentile(px[:, 1], 10) * 0.6)),
+            "v_min": int(max(30, np.percentile(px[:, 2], 10) * 0.5)),
+            "hue_center": round(float(mean), 1)}, ""
+
+
+def target_label(color):
+    c = f"{len(color['samples'])} color samples" if color["samples"] else "default red"
+    sz = f"{color['size_mm'] / 10:.1f}cm" if color.get("size_mm") else "sizing"
+    return f"target: {c}, {sz}"
+
+
+def find_target(views, trackers, max_disp, background, color=None, f_px=None, predict_px=None):
+    """3D point (mm) and left-image (x, y, radius, disparity) of the target, or (None, reason).
+
+    Color: the taught samples if any, else the original bright-red detector. Shape:
+    only ROUND blobs. Size: once learned, only the right pixel size for the distance.
+    Candidates near the predicted position (predict_px) are tried first."""
     blobs, masks = {}, {}
     for s in ("left", "right"):
-        b, masks[s] = find_blobs(trackers[s], views[s], background[s] if background else None)
-        blobs[s] = [c for c in b if c.area >= MIN_TARGET_AREA]
+        bg = background[s] if background else None
+        if color and color.get("samples"):
+            m = color_mask(views[s], color["samples"])
+            if bg is not None:
+                m = cv2.bitwise_and(m, foreground(views[s], bg))
+            b, masks[s] = trackers[s]._find_candidates(m), m
+        else:
+            b, masks[s] = find_blobs(trackers[s], views[s], bg)
+        b = [c for c in b if c.fill >= SHAPE_MIN_FILL and c.aspect <= SHAPE_MAX_ASPECT]
+        blobs[s] = sorted((c for c in b if c.area >= MIN_TARGET_AREA), key=lambda c: -c.area)
     if not blobs["left"]:
-        return None, "no red target"
-    pair = mask_match(blobs["left"], blobs["right"])
-    target = pair[0] if pair else blobs["left"][0]
-    guess = (pair[0].x - pair[1].x) if pair else None
-    r = template_disparity(views["left"], views["right"], masks["left"], target, max_disp, guess)
-    if r is not None and r[1] >= (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
-        d, how = r[0], "template"
-    elif guess is not None:              # template failed (blur, glare, hand in the way) but the
-        d, how = guess, "mask"           # two red masks agree: rougher depth, keeps tracking
-    elif not blobs["right"]:
-        return None, "red seen by the left camera only"
-    else:
-        return None, "target not matched in both cameras"
-    P = to_3d(STEREO_Q[0], target.x, target.y, d)
-    return (np.array(P, float), (target.x, target.y, target.radius, d)), how
+        return None, "no target color/shape in view"
+    cands = blobs["left"]
+    if predict_px is not None:
+        px, py = predict_px
+        near = sorted((c for c in cands if np.hypot(c.x - px, c.y - py) < PREDICT_GATE_PX),
+                      key=lambda c: np.hypot(c.x - px, c.y - py))
+        cands = near + [c for c in cands if c not in near]
+    why = "target not matched in both cameras"
+    for target in cands[:3]:
+        pair = mask_match([target], blobs["right"])
+        guess = (pair[0].x - pair[1].x) if pair else None
+        r = template_disparity(views["left"], views["right"], masks["left"], target, max_disp, guess)
+        if r is not None and r[1] >= (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
+            d, how = r[0], "template"
+        elif guess is not None:          # template failed (blur, glare, hand in the way) but the
+            d, how = guess, "mask"       # two masks agree: rougher depth, keeps tracking
+        else:
+            why = "target seen by the left camera only" if not blobs["right"] else why
+            continue
+        P = np.array(to_3d(STEREO_Q[0], target.x, target.y, d), float)
+        if color and color.get("size_mm") and f_px and P[2] > 0:
+            expect = f_px * color["size_mm"] / 2 / P[2]
+            if not SIZE_TOL[0] < target.radius / expect < SIZE_TOL[1]:
+                why = "wrong size for its distance"
+                continue
+        return (P, (target.x, target.y, target.radius, d)), how
+    return None, why
 
 
 STEREO_Q = [None]
@@ -253,6 +333,11 @@ def main():
     STEREO_Q[0] = stereo.Q
     aimer = Aimer(turret, model["params"])
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
+    color = json.loads(COLOR_FILE.read_text()) if COLOR_FILE.exists() else {}
+    color = color if "samples" in color else {"samples": [], "size_mm": None}
+    size_samples = []
+    print(f"target: {len(color['samples'])} color samples (0 = default red), size "
+          + (f"{color['size_mm']:.0f} mm" if color.get("size_mm") else "not learned yet"))
     background, bg_request = None, False
     tracking = False
     smooth, last_seen = None, 0.0
@@ -341,7 +426,20 @@ def main():
                 background, bg_request = {s: v.copy() for s, v in views.items()}, False
                 say("background saved: only NEW red things count now")
 
-            found, why = find_target(views, trackers, stereo.max_disp, background)
+            predict_px = None
+            if kf.x is not None and now - last_seen < 0.5:
+                pp = kf.pos + kf.vel * (now - kf.t)
+                if pp[2] > 100:
+                    predict_px = project_left(stereo.Q, pp)
+            found, why = find_target(views, trackers, stereo.max_disp, background,
+                                     color, stereo.f_px, predict_px)
+            if found and not color.get("size_mm") and why == "template":
+                size_samples.append(2 * found[1][2] * found[0][2] / stereo.f_px)
+                if len(size_samples) >= SIZE_SAMPLES:
+                    color["size_mm"] = round(float(np.median(size_samples)), 1)
+                    COLOR_FILE.write_text(json.dumps(color, indent=1))
+                    say(f"learned target size: {color['size_mm'] / 10:.1f} cm across", 6)
+                    log_event("size_learned", color=color)
             status = why
             if found:
                 P, (bx, by, br, bd) = found
@@ -390,6 +488,8 @@ def main():
                     ax_, ay_ = project_left(stereo.Q, aim_P)
                     if 0 <= ax_ < L.shape[1] and 0 <= ay_ < L.shape[0]:
                         cv2.drawMarker(L, (int(ax_), int(ay_)), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
+            if not tracking and len(color["samples"]) < 5:   # where to hold the target for G
+                cv2.circle(L, (L.shape[1] // 2, L.shape[0] // 2), TEACH_R, (255, 255, 255), 1)
             canvas = np.hstack([L, R])
             cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 52), (0, 0, 0), -1)
             pos = "idle" if turret.pan is None else f"pan {turret.pan:.1f} tilt {turret.tilt:.1f}"
@@ -397,6 +497,7 @@ def main():
             cv2.putText(canvas, f"{mode}  {pos}  laser {'ON' if laser.is_on else 'off'}  "
                         f"backlash {'on' if aimer.backlash else 'off'}  lead {f'{lead_s:.2f}s' if lead_on else 'off'}"
                         f"  bg {'on' if background else 'off'}"
+                        f"  {target_label(color)}"
                         f"  {fps:.0f} fps", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                         (0, 255, 0) if tracking else (255, 255, 255), 1)
             cv2.putText(canvas, msg if now < msg_until else status, (10, 44),
@@ -463,6 +564,22 @@ def main():
             elif key == ord("c"):
                 background = None
                 say("background cleared")
+            elif key == ord("g"):
+                c, err = teach_color(views["left"])
+                if c is None:
+                    say(f"teach: {err}", 6)
+                elif len(color["samples"]) >= 5:
+                    say("already 5 color samples: U to start over", 6)
+                else:
+                    color["samples"].append(c)
+                    COLOR_FILE.write_text(json.dumps(color, indent=1))
+                    say(f"color sample {len(color['samples'])} added (hue {c['h_lo']}-{c['h_hi']})", 6)
+                    log_event("color_sample_added", sample=c)
+            elif key == ord("u"):
+                color, size_samples = {"samples": [], "size_mm": None}, []
+                COLOR_FILE.unlink(missing_ok=True)
+                say("forgot color samples and size: back to default red")
+                log_event("color_forgotten")
             elif key == ord("v"):
                 if rec is None:
                     REC_DIR.mkdir(parents=True, exist_ok=True)
