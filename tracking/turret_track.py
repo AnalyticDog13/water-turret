@@ -14,6 +14,8 @@ Keys (click the window first):
     B      backlash correction on/off (to compare)
     H      save background (take the target out of view first, laser off), C clears it
     E      re-lock exposure
+    V      start/stop recording the window to tracking/recordings/ (video of exactly
+           what's on screen, cropped to the program's view, real-time speed)
     N      start a new numbered run (to tell test paths apart in the log)
     L      lead (aim ahead of a moving target) on/off;  [ / ]  lead time -/+ 0.05 s
 
@@ -75,6 +77,8 @@ MAX_STEP_DEG = 4.0               # per update, so it never jerks
 LOST_HOLD_S = 0.5                # target missing longer than this = "lost", hold still
 COAST_S = 0.4                    # for shorter dropouts keep aiming at the predicted position
 LOG_DIR = ROOT / "tracking" / "logs"
+REC_DIR = ROOT / "tracking" / "recordings"
+REC_FPS = 20.0                   # video frame rate; frames are repeated/skipped to keep real time
 MIN_SCORE = 0.75
 MIN_SCORE_GUIDED = 0.6
 
@@ -219,6 +223,7 @@ def main():
     kf = MotionFilter()
     lead_on, lead_s = True, LEAD_S
     aim_P = None
+    rec = None                                       # active video recording
     last_px = None                                   # target (x, y, radius, disparity) in pixels
     msg, msg_until = "idle: R = aim once, T = track", time.time() + 6
     fps, t_prev = 0.0, time.time()
@@ -360,6 +365,14 @@ def main():
                         (0, 255, 0) if tracking else (255, 255, 255), 1)
             cv2.putText(canvas, msg if now < msg_until else status, (10, 44),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
+            if rec is not None:                           # write BEFORE the REC marker
+                due = int((now - rec["t0"]) * REC_FPS) + 1 - rec["n"]
+                for _ in range(max(0, min(due, 10))):
+                    rec["w"].write(canvas)
+                    rec["n"] += 1
+                cv2.circle(canvas, (canvas.shape[1] - 70, 26), 8, (0, 0, 255), -1)
+                cv2.putText(canvas, f"REC {now - rec['t0']:.0f}s", (canvas.shape[1] - 56, 32),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
             cv2.imshow(WINDOW, canvas)
             key = cv2.waitKey(1) & 0xFF
             if ord("A") <= key <= ord("Z"):          # caps lock / shift: same as lowercase
@@ -417,11 +430,31 @@ def main():
             elif key == ord("c"):
                 background = None
                 say("background cleared")
+            elif key == ord("v"):
+                if rec is None:
+                    REC_DIR.mkdir(parents=True, exist_ok=True)
+                    path = REC_DIR / f"track_{time.strftime('%Y%m%d_%H%M%S')}.avi"
+                    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), REC_FPS,
+                                        (canvas.shape[1], canvas.shape[0]))
+                    if not w.isOpened():
+                        say("could not start recording")
+                    else:
+                        rec = {"w": w, "t0": time.time(), "n": 0, "path": path}
+                        say(f"recording to {path.name} (V again to stop)")
+                        log_event("record_start", file=path.name)
+                else:
+                    rec["w"].release()
+                    say(f"saved {rec['path'].name} ({time.time() - rec['t0']:.0f} s)", 6)
+                    log_event("record_stop", file=rec["path"].name)
+                    rec = None
             elif key == ord("e"):
                 lock_exposure(stereo.cams)
                 background = None
                 say("exposure re-locked (background cleared: press H again)")
     finally:
+        if rec is not None:
+            rec["w"].release()
+            print(f"saved {rec['path'].name}")
         ev_file.close()
         tr_file.close()
         laser.close()
