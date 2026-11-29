@@ -94,6 +94,7 @@ SHAPE_MAX_ASPECT = 1.8           # bounding box long/short side (allows some mot
 SIZE_TOL = (0.6, 1.7)            # measured radius / expected radius for its distance
 SIZE_SAMPLES = 15                # stereo readings averaged to learn the real size
 PREDICT_GATE_PX = 80
+MATCH_MAX_HALF = 18              # px: template half-size cap for left/right matching (speed)
 MAX_EXPOSURE_US = 10000          # 10 ms: a ball at 3 m/s blurs 3 cm instead of 15 cm at 50 ms
                                  # (gain goes up to compensate; noisier in a dim room)
 FAST_MM_S = 500                  # above this predicted speed, relax shape/size (blur stretches it)
@@ -146,7 +147,7 @@ def target_label(color):
 
 
 def find_target(views, trackers, max_disp, background, color=None, f_px=None, predict_px=None,
-                fast=False):
+                fast=False, predict_d=None):
     """3D point (mm) and left-image (x, y, radius, disparity) of the target, or (None, reason).
 
     Color: the taught samples if any, else the original bright-red detector. Shape:
@@ -176,10 +177,17 @@ def find_target(views, trackers, max_disp, background, color=None, f_px=None, pr
                       key=lambda c: np.hypot(c.x - px, c.y - py))
         cands = near + [c for c in cands if c not in near]
     why = "target not matched in both cameras"
+    gray = {s: cv2.cvtColor(views[s], cv2.COLOR_BGR2GRAY) for s in ("left", "right")}
     for target in cands[:3]:
         pair = mask_match([target], blobs["right"])
         guess = (pair[0].x - pair[1].x) if pair else None
-        r = template_disparity(views["left"], views["right"], masks["left"], target, max_disp, guess)
+        search = None
+        if guess is None and predict_d is not None:   # no right-mask partner: search around
+            guess, search = predict_d, 40              # the predicted disparity instead
+        r = template_disparity(gray["left"], gray["right"], masks["left"], target, max_disp,
+                               guess, max_half=MATCH_MAX_HALF, search_px=search)
+        if search is not None:
+            guess = None                               # not a mask agreement: strict score
         if r is not None and r[1] >= (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
             d, how = r[0], "template"
         elif guess is not None:          # template failed (blur, glare, hand in the way) but the
@@ -367,7 +375,7 @@ def main():
     trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
                     "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps",
                     "raw_X", "raw_Y", "VX", "VY", "VZ", "lead_on", "lead_s",
-                    "aimX", "aimY", "aimZ", "how"])
+                    "aimX", "aimY", "aimZ", "how", "ms_grab", "ms_proc", "ms_draw"])
     print(f"logging to tracking/logs/track_{stamp}_*")
 
     def target_speed():
@@ -426,8 +434,11 @@ def main():
 
     cv2.namedWindow(WINDOW)
     try:
+        ms_draw = 0.0
         while True:
+            t_loop = time.perf_counter()
             views = stereo.views()
+            ms_grab = (time.perf_counter() - t_loop) * 1000
             now = time.time()
             fps = 0.8 * fps + 0.2 / max(1e-3, now - t_prev)
             t_prev = now
@@ -435,14 +446,15 @@ def main():
                 background, bg_request = {s: v.copy() for s, v in views.items()}, False
                 say("background saved: only NEW red things count now")
 
-            predict_px, fast = None, False
+            predict_px, fast, predict_d = None, False, None
             if kf.x is not None and now - last_seen < 0.5:
                 fast = float(np.linalg.norm(kf.vel)) > FAST_MM_S
                 pp = kf.pos + kf.vel * (now - kf.t)
                 if pp[2] > 100:
                     predict_px = project_left(stereo.Q, pp)
+                    predict_d = stereo.f_px * stereo.baseline_mm / pp[2]
             found, why = find_target(views, trackers, stereo.max_disp, background,
-                                     color, stereo.f_px, predict_px, fast)
+                                     color, stereo.f_px, predict_px, fast, predict_d)
             if (found and not color.get("size_mm") and why == "template" and kf.x is not None
                     and float(np.linalg.norm(kf.vel)) < SIZE_LEARN_MAX_MM_S):
                 size_samples.append(2 * found[1][2] * found[0][2] / stereo.f_px)
@@ -477,6 +489,7 @@ def main():
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = f"target LOST: holding still ({why})"
 
+            ms_proc = (time.perf_counter() - t_loop) * 1000 - ms_grab
             w = aimer.want
             trace.writerow([f"{now:.3f}", run, int(tracking), int(aimer.backlash), int(bool(found)),
                             *(f"{v:.1f}" for v in (smooth if smooth is not None else [np.nan] * 3)),
@@ -489,7 +502,8 @@ def main():
                             *(f"{v:.1f}" for v in (kf.vel if kf.vel is not None else [np.nan] * 3)),
                             int(lead_on), f"{lead_s:.2f}",
                             *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3)),
-                            why])
+                            why, f"{ms_grab:.1f}", f"{ms_proc:.1f}", f"{ms_draw:.1f}"])
+            t_draw = time.perf_counter()
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()
             if found:
@@ -520,6 +534,7 @@ def main():
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
             cv2.imshow(WINDOW, canvas)
             key = cv2.waitKey(1) & 0xFF
+            ms_draw = (time.perf_counter() - t_draw) * 1000      # logged with the next frame
             if ord("A") <= key <= ord("Z"):          # caps lock / shift: same as lowercase
                 key += 32
 

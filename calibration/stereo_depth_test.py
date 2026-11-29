@@ -146,13 +146,18 @@ def mask_match(left, right):
     return best
 
 
-def template_disparity(left, right, mask_left, blob, max_disp, guess_d=None):
+def template_disparity(left, right, mask_left, blob, max_disp, guess_d=None,
+                       max_half=None, search_px=None):
     """Disparity of `blob` by template matching along the same rows.
 
-    Returns (disparity_px, score, row_offset_px) or None.
+    left/right may be BGR or grayscale (grayscale is ~3x faster). max_half caps
+    the template half-size (big close blobs); search_px overrides the +/- search
+    range around guess_d. Returns (disparity_px, score, row_offset_px) or None.
     """
     h, w = mask_left.shape
     half = int(round(max(6.0, blob.radius) * 1.25)) + 3
+    if max_half:
+        half = min(half, int(max_half))
     x0, x1 = int(round(blob.x)) - half, int(round(blob.x)) + half + 1
     y0, y1 = int(round(blob.y)) - half, int(round(blob.y)) + half + 1
     if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
@@ -165,7 +170,8 @@ def template_disparity(left, right, mask_left, blob, max_disp, guess_d=None):
         return None
 
     if guess_d is not None:
-        dmin, dmax = max(1.0, guess_d - SEARCH_AROUND_GUESS_PX), guess_d + SEARCH_AROUND_GUESS_PX
+        sp = SEARCH_AROUND_GUESS_PX if search_px is None else search_px
+        dmin, dmax = max(1.0, guess_d - sp), guess_d + sp
     else:
         dmin, dmax = 1.0, max_disp
     sx0, sx1 = max(0, x0 - int(np.ceil(dmax))), min(w, x1 - int(np.floor(dmin)))
