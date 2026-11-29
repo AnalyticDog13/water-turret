@@ -81,7 +81,7 @@ def find_target(views, trackers, max_disp, background):
     if r is None or r[1] < (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
         return None, "target not matched in both cameras"
     P = to_3d(STEREO_Q[0], target.x, target.y, r[0])
-    return (np.array(P, float), (target.x, target.y, target.radius)), ""
+    return (np.array(P, float), (target.x, target.y, target.radius, r[0])), ""
 
 
 STEREO_Q = [None]
@@ -147,6 +147,7 @@ def main():
     background, bg_request = None, False
     tracking = False
     smooth, last_seen = None, 0.0
+    last_px = None                                   # target (x, y, radius, disparity) in pixels
     msg, msg_until = "idle: R = aim once, T = track", time.time() + 6
     fps, t_prev = 0.0, time.time()
     run = 1
@@ -188,7 +189,13 @@ def main():
         target = smooth.copy()
         speed = target_speed()
         was_on = laser.is_on
-        got, why, _ = measure_dot(stereo, laser)
+        roi = None
+        if last_px is not None:                      # look for the dot only around the target
+            x, y, r, d = last_px
+            half = max(60.0, 3.0 * r)
+            roi = {"left": (x - half, y - half, x + half, y + half),
+                   "right": (x - d - half, y - half, x - d + half, y + half)}
+        got, why, _ = measure_dot(stereo, laser, roi)
         laser.set(was_on or tracking)
         if got is None:
             say(f"{label}: dot not measured ({why})", 6)
@@ -221,7 +228,8 @@ def main():
             found, why = find_target(views, trackers, stereo.max_disp, background)
             status = why
             if found:
-                P, (bx, by, br) = found
+                P, (bx, by, br, bd) = found
+                last_px = (bx, by, br, bd)
                 if smooth is None or np.linalg.norm(P - smooth) > JUMP_RESET_MM:
                     smooth = P
                 else:

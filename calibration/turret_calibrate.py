@@ -182,8 +182,11 @@ def find_dot(off, on):
     return (float(xs @ w / w.sum()), float(ys @ w / w.sum()), float(peak)), ""
 
 
-def measure_dot(stereo, laser):
-    """Off/on capture in both cameras -> (sample dict or None, reason, views_on)."""
+def measure_dot(stereo, laser, roi=None):
+    """Off/on capture in both cameras -> (sample dict or None, reason, views_on).
+
+    roi: optional {"left": (x0, y0, x1, y1), "right": (...)} to search for the dot
+    only there (e.g. around a tracked target, ignoring reflections elsewhere)."""
     was_on = laser.is_on
     laser.set(False)
     time.sleep(0.03)
@@ -194,7 +197,17 @@ def measure_dot(stereo, laser):
     laser.set(was_on)
     dots = {}
     for s in ("left", "right"):
-        dot, why = find_dot(off[s], on[s])
+        if roi:
+            h, w = off[s].shape[:2]
+            x0, y0, x1, y1 = (int(v) for v in roi[s])
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                return None, f"{s}: search window outside the image", on
+            dot, why = find_dot(off[s][y0:y1, x0:x1], on[s][y0:y1, x0:x1])
+            if dot is not None:
+                dot = (dot[0] + x0, dot[1] + y0, dot[2])
+        else:
+            dot, why = find_dot(off[s], on[s])
         if dot is None:
             return None, f"{s}: {why}", on
         dots[s] = dot
