@@ -348,6 +348,8 @@ def main():
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
             cv2.imshow(WINDOW, canvas)
             key = cv2.waitKey(1) & 0xFF
+            if ord("A") <= key <= ord("Z"):          # caps lock / shift: same as lowercase
+                key += 32
 
             if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
