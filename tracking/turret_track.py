@@ -73,6 +73,7 @@ LEAD_MIN_SPEED = 100.0           # mm/s: no lead below this, full lead above 2x 
 DEADBAND_DEG = 0.3               # ignore command changes smaller than this (no buzzing)
 MAX_STEP_DEG = 4.0               # per update, so it never jerks
 LOST_HOLD_S = 0.5                # target missing longer than this = "lost", hold still
+COAST_S = 0.4                    # for shorter dropouts keep aiming at the predicted position
 LOG_DIR = ROOT / "tracking" / "logs"
 MIN_SCORE = 0.75
 MIN_SCORE_GUIDED = 0.6
@@ -90,10 +91,16 @@ def find_target(views, trackers, max_disp, background):
     target = pair[0] if pair else blobs["left"][0]
     guess = (pair[0].x - pair[1].x) if pair else None
     r = template_disparity(views["left"], views["right"], masks["left"], target, max_disp, guess)
-    if r is None or r[1] < (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
+    if r is not None and r[1] >= (MIN_SCORE_GUIDED if guess is not None else MIN_SCORE):
+        d, how = r[0], "template"
+    elif guess is not None:              # template failed (blur, glare, hand in the way) but the
+        d, how = guess, "mask"           # two red masks agree: rougher depth, keeps tracking
+    elif not blobs["right"]:
+        return None, "red seen by the left camera only"
+    else:
         return None, "target not matched in both cameras"
-    P = to_3d(STEREO_Q[0], target.x, target.y, r[0])
-    return (np.array(P, float), (target.x, target.y, target.radius, r[0])), ""
+    P = to_3d(STEREO_Q[0], target.x, target.y, d)
+    return (np.array(P, float), (target.x, target.y, target.radius, d)), how
 
 
 STEREO_Q = [None]
@@ -225,7 +232,7 @@ def main():
     trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
                     "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps",
                     "raw_X", "raw_Y", "VX", "VY", "VZ", "lead_on", "lead_s",
-                    "aimX", "aimY", "aimZ"])
+                    "aimX", "aimY", "aimZ", "how"])
     print(f"logging to tracking/logs/track_{stamp}_*")
 
     def target_speed():
@@ -311,8 +318,14 @@ def main():
                 if tracking:
                     err = aimer.aim_tracking(aim_P)
                     status += f"  {err}" if err else ""
+            elif tracking and kf.x is not None and now - last_seen <= COAST_S:
+                # brief dropout: keep moving with the predicted path instead of freezing
+                ahead = (now - kf.t) + (lead_s if lead_on else 0.0)
+                aim_P = kf.pos + kf.vel * ahead
+                aimer.aim_tracking(aim_P)
+                status = f"coasting ({why})"
             elif tracking and now - last_seen > LOST_HOLD_S:
-                status = "target LOST: holding still"
+                status = f"target LOST: holding still ({why})"
 
             w = aimer.want
             trace.writerow([f"{now:.3f}", run, int(tracking), int(aimer.backlash), int(bool(found)),
@@ -325,7 +338,8 @@ def main():
                             *((f"{found[0][0]:.1f}", f"{found[0][1]:.1f}") if found else ("", "")),
                             *(f"{v:.1f}" for v in (kf.vel if kf.vel is not None else [np.nan] * 3)),
                             int(lead_on), f"{lead_s:.2f}",
-                            *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3))])
+                            *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3)),
+                            why])
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()
             if found:
