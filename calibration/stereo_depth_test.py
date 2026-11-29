@@ -170,6 +170,10 @@ def to_3d(Q, x, y, d):
 def main():
     # Optional: start partway through the test list, e.g. "--start 6" or "--start '8 ft LEFT'"
     global TESTS
+    if "--only" in sys.argv:          # e.g. "--only 3,5,8" = just those center distances
+        feet = [float(v) for v in sys.argv[sys.argv.index("--only") + 1].split(",")]
+        TESTS = [(f"{f:g} ft center", f) for f in feet]
+        print(f"Tests: {[label for label, _ in TESTS]}")
     if "--start" in sys.argv:
         want = sys.argv[sys.argv.index("--start") + 1].lower()
         want = want if "ft" in want else f"{want} ft"
