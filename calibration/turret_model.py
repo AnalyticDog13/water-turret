@@ -3,13 +3,21 @@
 Coordinates: the LEFT rectified camera frame from stereo_calib.npz, in mm.
 X = right, Y = down, Z = forward (straight out of the cameras).
 
-Model (12 parameters):
+Model (14 parameters):
     rvec (3)        rotation of the turret's "home" frame relative to the cameras
     pivot (3)       where the pan/tilt pivot sits, mm
     pan0, kp        pan servo: real pan angle (deg) = kp * (pan_cmd - pan0)
     tilt0, kt       tilt servo: real tilt angle (deg) = kt * (tilt_cmd - tilt0)
     ux, uy          laser offset from the pivot, perpendicular to the beam, mm
                     (the laser sits a few cm above the tilt axis)
+    cp, ct          servo curve: extra degrees added at 45 deg from command 90,
+                    growing with the square of the distance (hobby servos are not
+                    perfectly even; the 2026-11-28 sweep showed 0.5 deg at tilt 100)
+
+Real servo angles:
+    pan  = kp * (pan_cmd - pan0)   + cp * ((pan_cmd - 90) / 45)^2
+    tilt = kt * (tilt_cmd - tilt0) + ct * ((tilt_cmd - 90) / 45)^2
+(Older 12-parameter calibrations still load: missing cp, ct count as 0.)
 
 In the turret frame, pan a (+ = right) rotates about the vertical axis, tilt b
 (+ = down) about the horizontal axis, giving the beam direction
@@ -26,8 +34,10 @@ import json
 
 import numpy as np
 
-NAMES = ["rx", "ry", "rz", "px", "py", "pz", "pan0", "kp", "tilt0", "kt", "ux", "uy"]
+NAMES = ["rx", "ry", "rz", "px", "py", "pz", "pan0", "kp", "tilt0", "kt", "ux", "uy", "cp", "ct"]
+N_PARAMS = len(NAMES)
 OFFSET_PRIOR_MM = 60.0       # weak prior: laser offset ~ within a few cm of the pivot
+CURVE_PRIOR_DEG = 3.0        # weak prior: servo curve ~ a few degrees at most
 SERVO_NOISE_DEG = 0.3        # servo repeatability, sets the per-point weight
 STEREO_NOISE_MM = 3.0
 SERVO_LIMITS = (5.0, 175.0)
@@ -50,12 +60,20 @@ def _turret_rot(a, b):
     return Ry @ Rx
 
 
+def servo_angles(params, pan_cmd, tilt_cmd):
+    """Real pan and tilt angles (deg) for the commanded ones."""
+    p = params
+    cp, ct = (p[12], p[13]) if len(p) > 12 else (0.0, 0.0)
+    a = p[7] * (pan_cmd - p[6]) + cp * ((pan_cmd - 90.0) / 45.0) ** 2
+    b = p[9] * (tilt_cmd - p[8]) + ct * ((tilt_cmd - 90.0) / 45.0) ** 2
+    return a, b
+
+
 def ray(params, pan_cmd, tilt_cmd):
     """Beam origin (mm) and unit direction in the camera frame."""
     p = np.asarray(params, float)
     R = rodrigues(p[0:3])
-    a = np.radians(p[7] * (pan_cmd - p[6]))
-    b = np.radians(p[9] * (tilt_cmd - p[8]))
+    a, b = np.radians(servo_angles(p, pan_cmd, tilt_cmd))
     M = _turret_rot(a, b)
     d = R @ (M @ np.array([0.0, 0.0, 1.0]))
     o = p[3:6] + R @ (M @ np.array([p[10], p[11], 0.0]))
@@ -80,6 +98,8 @@ def _residuals(params, samples):
         out.extend(perp_miss(params, s["pan"], s["tilt"], s["P"]) / _sigma(s["P"]))
     out.append(params[10] / OFFSET_PRIOR_MM)
     out.append(params[11] / OFFSET_PRIOR_MM)
+    out.append(params[12] / CURVE_PRIOR_DEG)
+    out.append(params[13] / CURVE_PRIOR_DEG)
     return np.array(out)
 
 
@@ -130,21 +150,23 @@ def initial_guess(samples, pivot_guess=(97.0, 100.0, 0.0)):
         raise ValueError("samples need a spread of BOTH pan and tilt angles")
     kp, cp = np.polyfit(pans, az, 1)
     kt, ct = np.polyfit(tilts, el, 1)
-    return np.array([0, 0, 0, *p0, -cp / kp, kp, -ct / kt, kt, 0, 0], float)
+    return np.array([0, 0, 0, *p0, -cp / kp, kp, -ct / kt, kt, 0, 0, 0, 0], float)
 
 
-def fit(samples, reject=True):
+def fit(samples, reject=True, curve=True):
     """Fit the model. Returns a dict with params, per-sample errors and a summary."""
     if len(samples) < 8:
         raise ValueError(f"need at least 8 samples, have {len(samples)}")
     used = list(samples)
     x = initial_guess(used)
-    no_offset = np.ones(12, bool)
-    no_offset[10:] = False
+    no_offset = np.ones(N_PARAMS, bool)
+    no_offset[10:] = False                       # stage 1: no laser offset, no servo curve
+    full = np.ones(N_PARAMS, bool)
+    full[12:] = curve
     dropped = []
     for _ in range(3):
         x, _, _ = _lm(lambda q: _residuals(q, used), x, no_offset)   # stage 1: no laser offset
-        x, J, r = _lm(lambda q: _residuals(q, used), x, np.ones(12, bool))
+        x, J, r = _lm(lambda q: _residuals(q, used), x, full)
         miss = np.array([np.linalg.norm(perp_miss(x, s["pan"], s["tilt"], s["P"])) for s in used])
         z = miss / np.array([_sigma(s["P"]) for s in used])        # miss in units of expected noise
         bad = np.flatnonzero(z > max(4.0, 3.0 * float(np.median(z)))) if reject else []
@@ -154,13 +176,14 @@ def fit(samples, reject=True):
         used = [s for i, s in enumerate(used) if i not in set(bad)]
 
     # Parameter uncertainty from the Jacobian (scaled by the actual fit quality).
-    dof = max(1, len(r) - 12)
+    dof = max(1, len(r) - J.shape[1])
     s2 = (r @ r) / dof
+    std = np.zeros(N_PARAMS)
     try:
         cov = np.linalg.inv(J.T @ J) * s2
-        std = np.sqrt(np.clip(np.diag(cov), 0, None))
+        std[np.flatnonzero(full)] = np.sqrt(np.clip(np.diag(cov), 0, None))
     except np.linalg.LinAlgError:
-        std = np.full(12, np.nan)
+        std[:] = np.nan
 
     ranges = np.array([np.linalg.norm(s["P"]) for s in used])
     ang = np.degrees(miss / np.maximum(ranges, 1.0))
@@ -194,6 +217,9 @@ def describe(result):
         f"tilt: level at cmd {p[8]:.1f}, {p[9]:+.3f} real deg per cmd deg",
         f"laser offset from pivot (mm): {p[10]:+.0f}, {p[11]:+.0f}",
     ]
+    if len(p) > 12:
+        lines.append(f"servo curve (deg at 45 from cmd 90): pan {p[12]:+.2f} +/-{sd[12]:.2f}  "
+                     f"tilt {p[13]:+.2f} +/-{sd[13]:.2f}")
     if result["range_max_mm"] < 1.5 * result["range_min_mm"]:
         lines.append("WARNING: all points at similar distance. Add near points (cardboard "
                      "~3 ft) so the pivot position is pinned down.")
@@ -211,8 +237,8 @@ def aim(params, T, iters=20):
     v = R.T @ (T - p[3:6])
     a = np.degrees(np.arctan2(v[0], v[2]))
     b = np.degrees(np.arctan2(v[1], np.hypot(v[0], v[2])))
-    u = np.array([a / p[7] + p[6], b / p[9] + p[8]])
-    for _ in range(iters):                     # Gauss-Newton for the laser offset
+    u = np.array([a / p[7] + p[6], b / p[9] + p[8]])   # start ignoring offset and curve
+    for _ in range(iters):                     # Gauss-Newton for the laser offset + curve
         r = perp_miss(p, u[0], u[1], T)
         J = np.empty((3, 2))
         for j in range(2):
