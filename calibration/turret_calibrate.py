@@ -239,7 +239,7 @@ def red_target(views, trackers, max_disp):
         return None, "no red target in view"
     guess = (pair[0].x - pair[1].x) if pair else None
     r = template_disparity(views["left"], views["right"], masks["left"], target, max_disp, guess)
-    if r is None or r[1] < 0.75:
+    if r is None or r[1] < (0.6 if guess is not None else 0.75):
         return None, "red target not matched in both views"
     return (target.x, target.y, r[0]), ""
 

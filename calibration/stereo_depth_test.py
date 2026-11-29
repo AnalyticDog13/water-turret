@@ -63,6 +63,9 @@ SEARCH_AROUND_GUESS_PX = 25  # template search +/- this around the mask-based di
 MIN_Z_M = 0.3                # nearest distance searched without a guess
 ROW_SLACK_PX = 3             # allow this much vertical misalignment in the search
 MIN_MATCH_SCORE = 0.75       # normalized cross-correlation needed to accept a match
+MIN_MATCH_SCORE_GUIDED = 0.6 # lower bar when both cameras' red masks already agree
+                             # (search is then only +/-25 px, so a false match is unlikely;
+                             # close up, the two views differ more and scores drop)
 SMOOTH_S = 1.0               # readout = median over the last second
 WINDOW = "Stereo depth test (SPACE/middle-click log, U undo, L relock, H background, Q quit)"
 _DILATE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
@@ -253,8 +256,8 @@ def main():
                                         target, max_disp, guess)
                 if tm is None:
                     status = "target too close to the image edge (must be fully in both views)"
-                elif tm[1] < MIN_MATCH_SCORE:
-                    status = f"match rejected: confidence {tm[1]:.2f} < {MIN_MATCH_SCORE}"
+                elif tm[1] < (need := MIN_MATCH_SCORE_GUIDED if guess is not None else MIN_MATCH_SCORE):
+                    status = f"match rejected: confidence {tm[1]:.2f} < {need}"
                 else:
                     d, score, dy = tm
                     X, Y, Z = to_3d(Q, target.x, target.y, d)
