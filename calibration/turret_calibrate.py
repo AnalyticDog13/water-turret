@@ -231,7 +231,7 @@ def patch_target(views, x, y, max_disp):
     for half in PATCH_SIZES:
         d, why = _match_patch(gl, gr, x, y, half, max_disp)
         if d is not None:
-            return d, ""
+            return d, ("" if half == PATCH_SIZES[0] else f"{2 * half + 1}px patch")
     return None, why
 
 
@@ -455,6 +455,12 @@ def main():
                 else:
                     d, why = patch_target(views, x, y, stereo.max_disp)
                     label = "clicked point"
+                    if d is not None and why:                 # big patch: may straddle an edge
+                        d_lz, _ = sample_disparity(samples, x, y)
+                        if d_lz is not None and abs(d - d_lz) > 0.25 * d_lz:
+                            d, why = None, f"{why} disagrees with laser depth"
+                        else:
+                            label = f"clicked point ({why})"
                     if d is None:                         # plain surface: borrow laser depth
                         d, how = sample_disparity(samples, x, y)
                         label = f"clicked point ({how})"
