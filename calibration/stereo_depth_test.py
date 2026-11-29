@@ -85,8 +85,11 @@ def load_calibration():
     return maps, c["Q"], float(c["P1"][0, 0]), float(np.linalg.norm(c["T"]))
 
 
-def lock_exposure(cams, settle_s=1.5):
-    """Let the left camera auto-adjust, then freeze BOTH cameras at its settings."""
+def lock_exposure(cams, settle_s=1.5, max_exposure_us=None, max_gain=16.0):
+    """Let the left camera auto-adjust, then freeze BOTH cameras at its settings.
+
+    max_exposure_us: cap the exposure (less motion blur for fast targets) and raise
+    the gain to keep the same brightness, as far as max_gain allows."""
     for c in cams.values():
         c.set_controls({"AeEnable": True, "AwbEnable": True})
     time.sleep(settle_s)
@@ -97,6 +100,10 @@ def lock_exposure(cams, settle_s=1.5):
         "AnalogueGain": float(md["AnalogueGain"]),
         "ColourGains": tuple(float(g) for g in md["ColourGains"]),
     }
+    if max_exposure_us and ctrl["ExposureTime"] > max_exposure_us:
+        boost = ctrl["ExposureTime"] / max_exposure_us
+        ctrl["AnalogueGain"] = min(max_gain, ctrl["AnalogueGain"] * boost)
+        ctrl["ExposureTime"] = int(max_exposure_us)
     for c in cams.values():
         c.set_controls(ctrl)
     time.sleep(0.3)

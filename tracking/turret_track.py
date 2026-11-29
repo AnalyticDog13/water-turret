@@ -93,7 +93,11 @@ SHAPE_MIN_FILL = 0.55            # blob area / enclosing circle area (a ball is 
 SHAPE_MAX_ASPECT = 1.8           # bounding box long/short side (allows some motion blur)
 SIZE_TOL = (0.6, 1.7)            # measured radius / expected radius for its distance
 SIZE_SAMPLES = 15                # stereo readings averaged to learn the real size
-PREDICT_GATE_PX = 80             # prefer candidates this close to the predicted position
+PREDICT_GATE_PX = 80
+MAX_EXPOSURE_US = 10000          # 10 ms: a ball at 3 m/s blurs 3 cm instead of 15 cm at 50 ms
+                                 # (gain goes up to compensate; noisier in a dim room)
+FAST_MM_S = 500                  # above this predicted speed, relax shape/size (blur stretches it)
+SIZE_LEARN_MAX_MM_S = 100        # learn the real size only while the target is nearly still             # prefer candidates this close to the predicted position
 REC_FPS = 20.0                   # video frame rate; frames are repeated/skipped to keep real time
 MIN_SCORE = 0.75
 MIN_SCORE_GUIDED = 0.6
@@ -141,7 +145,8 @@ def target_label(color):
     return f"target: {c}, {sz}"
 
 
-def find_target(views, trackers, max_disp, background, color=None, f_px=None, predict_px=None):
+def find_target(views, trackers, max_disp, background, color=None, f_px=None, predict_px=None,
+                fast=False):
     """3D point (mm) and left-image (x, y, radius, disparity) of the target, or (None, reason).
 
     Color: the taught samples if any, else the original bright-red detector. Shape:
@@ -157,7 +162,10 @@ def find_target(views, trackers, max_disp, background, color=None, f_px=None, pr
             b, masks[s] = trackers[s]._find_candidates(m), m
         else:
             b, masks[s] = find_blobs(trackers[s], views[s], bg)
-        b = [c for c in b if c.fill >= SHAPE_MIN_FILL and c.aspect <= SHAPE_MAX_ASPECT]
+        if fast:                         # motion blur turns a ball into a streak
+            b = [c for c in b if c.fill >= 0.3 and c.aspect <= 4.0]
+        else:
+            b = [c for c in b if c.fill >= SHAPE_MIN_FILL and c.aspect <= SHAPE_MAX_ASPECT]
         blobs[s] = sorted((c for c in b if c.area >= MIN_TARGET_AREA), key=lambda c: -c.area)
     if not blobs["left"]:
         return None, "no target color/shape in view"
@@ -180,7 +188,7 @@ def find_target(views, trackers, max_disp, background, color=None, f_px=None, pr
             why = "target seen by the left camera only" if not blobs["right"] else why
             continue
         P = np.array(to_3d(STEREO_Q[0], target.x, target.y, d), float)
-        if color and color.get("size_mm") and f_px and P[2] > 0:
+        if not fast and color and color.get("size_mm") and f_px and P[2] > 0:
             expect = f_px * color["size_mm"] / 2 / P[2]
             if not SIZE_TOL[0] < target.radius / expect < SIZE_TOL[1]:
                 why = "wrong size for its distance"
@@ -331,6 +339,7 @@ def main():
     print(f"turret calibration: RMS {model['rms_mm'] / 10:.1f} cm ({model['rms_deg']:.2f} deg)")
     stereo, laser, turret = Stereo(), Laser(), Turret()
     STEREO_Q[0] = stereo.Q
+    lock_exposure(stereo.cams, max_exposure_us=MAX_EXPOSURE_US)
     aimer = Aimer(turret, model["params"])
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
     color = json.loads(COLOR_FILE.read_text()) if COLOR_FILE.exists() else {}
@@ -426,14 +435,16 @@ def main():
                 background, bg_request = {s: v.copy() for s, v in views.items()}, False
                 say("background saved: only NEW red things count now")
 
-            predict_px = None
+            predict_px, fast = None, False
             if kf.x is not None and now - last_seen < 0.5:
+                fast = float(np.linalg.norm(kf.vel)) > FAST_MM_S
                 pp = kf.pos + kf.vel * (now - kf.t)
                 if pp[2] > 100:
                     predict_px = project_left(stereo.Q, pp)
             found, why = find_target(views, trackers, stereo.max_disp, background,
-                                     color, stereo.f_px, predict_px)
-            if found and not color.get("size_mm") and why == "template":
+                                     color, stereo.f_px, predict_px, fast)
+            if (found and not color.get("size_mm") and why == "template" and kf.x is not None
+                    and float(np.linalg.norm(kf.vel)) < SIZE_LEARN_MAX_MM_S):
                 size_samples.append(2 * found[1][2] * found[0][2] / stereo.f_px)
                 if len(size_samples) >= SIZE_SAMPLES:
                     color["size_mm"] = round(float(np.median(size_samples)), 1)
@@ -597,7 +608,7 @@ def main():
                     log_event("record_stop", file=rec.path.name)
                     rec = None
             elif key == ord("e"):
-                lock_exposure(stereo.cams)
+                lock_exposure(stereo.cams, max_exposure_us=MAX_EXPOSURE_US)
                 background = None
                 say("exposure re-locked (background cleared: press H again)")
     finally:
