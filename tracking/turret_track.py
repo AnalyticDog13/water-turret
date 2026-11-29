@@ -46,7 +46,9 @@ Run on the Pi desktop:
 """
 import csv
 import json
+import queue
 import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -152,6 +154,40 @@ class MotionFilter:
         speed = float(np.linalg.norm(v))
         fade = np.clip((speed - LEAD_MIN_SPEED) / LEAD_MIN_SPEED, 0.0, 1.0)
         return self.pos + v * lead_s * fade
+
+
+class Recorder:
+    """Writes video frames on a background thread so encoding never slows tracking."""
+
+    def __init__(self, path, size):
+        self.path, self.t0, self.n = path, time.time(), 0
+        self.w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), REC_FPS, size)
+        self.q = queue.Queue(maxsize=60)
+        self.th = threading.Thread(target=self._run, daemon=True)
+        self.ok = self.w.isOpened()
+        if self.ok:
+            self.th.start()
+
+    def _run(self):
+        while True:
+            f = self.q.get()
+            if f is None:
+                break
+            self.w.write(f)
+
+    def add(self, frame, now):
+        due = int((now - self.t0) * REC_FPS) + 1 - self.n      # repeat/skip to keep real time
+        for _ in range(max(0, min(due, 10))):
+            try:
+                self.q.put_nowait(frame)
+            except queue.Full:
+                pass
+            self.n += 1
+
+    def close(self):
+        self.q.put(None)
+        self.th.join(timeout=10)
+        self.w.release()
 
 
 def project_left(Q, P):
@@ -366,12 +402,9 @@ def main():
             cv2.putText(canvas, msg if now < msg_until else status, (10, 44),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
             if rec is not None:                           # write BEFORE the REC marker
-                due = int((now - rec["t0"]) * REC_FPS) + 1 - rec["n"]
-                for _ in range(max(0, min(due, 10))):
-                    rec["w"].write(canvas)
-                    rec["n"] += 1
+                rec.add(canvas.copy(), now)
                 cv2.circle(canvas, (canvas.shape[1] - 70, 26), 8, (0, 0, 255), -1)
-                cv2.putText(canvas, f"REC {now - rec['t0']:.0f}s", (canvas.shape[1] - 56, 32),
+                cv2.putText(canvas, f"REC {now - rec.t0:.0f}s", (canvas.shape[1] - 56, 32),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
             cv2.imshow(WINDOW, canvas)
             key = cv2.waitKey(1) & 0xFF
@@ -434,18 +467,17 @@ def main():
                 if rec is None:
                     REC_DIR.mkdir(parents=True, exist_ok=True)
                     path = REC_DIR / f"track_{time.strftime('%Y%m%d_%H%M%S')}.avi"
-                    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), REC_FPS,
-                                        (canvas.shape[1], canvas.shape[0]))
-                    if not w.isOpened():
+                    rec = Recorder(path, (canvas.shape[1], canvas.shape[0]))
+                    if not rec.ok:
+                        rec = None
                         say("could not start recording")
                     else:
-                        rec = {"w": w, "t0": time.time(), "n": 0, "path": path}
                         say(f"recording to {path.name} (V again to stop)")
                         log_event("record_start", file=path.name)
                 else:
-                    rec["w"].release()
-                    say(f"saved {rec['path'].name} ({time.time() - rec['t0']:.0f} s)", 6)
-                    log_event("record_stop", file=rec["path"].name)
+                    rec.close()
+                    say(f"saved {rec.path.name} ({time.time() - rec.t0:.0f} s)", 6)
+                    log_event("record_stop", file=rec.path.name)
                     rec = None
             elif key == ord("e"):
                 lock_exposure(stereo.cams)
@@ -453,8 +485,8 @@ def main():
                 say("exposure re-locked (background cleared: press H again)")
     finally:
         if rec is not None:
-            rec["w"].release()
-            print(f"saved {rec['path'].name}")
+            rec.close()
+            print(f"saved {rec.path.name}")
         ev_file.close()
         tr_file.close()
         laser.close()
