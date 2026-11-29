@@ -15,6 +15,14 @@ Keys (click the window first):
     H      save background (take the target out of view first, laser off), C clears it
     E      re-lock exposure
     N      start a new numbered run (to tell test paths apart in the log)
+    L      lead (aim ahead of a moving target) on/off;  [ / ]  lead time -/+ 0.05 s
+
+Motion estimate: a constant-velocity Kalman filter on the 3D position gives the
+target's position AND velocity. With lead on, the turret aims at
+    position + velocity * lead_time
+(lead_time covers camera + processing + servo delay; later, for water, add the
+stream's flight time). Below LEAD_MIN_SPEED the lead fades out, so a still target
+doesn't jitter. On screen: green circle = target, magenta cross = aim point.
     Q/Esc  quit (laser off, servos stay where they are)
 
 Everything is logged automatically to tracking/logs/:
@@ -56,8 +64,12 @@ from turret_calibrate import (CALIB_OUT, LIMITS, SETTLE_S, Laser, Stereo, Turret
 WINDOW = "Turret tracking (R aim once, T track, SPACE stop, M measure, B backlash, H bg, Q quit)"
 BACKLASH_CMD_DEG = (0.85, 0.88)  # (pan, tilt) extra command when arriving from above
 MIN_TARGET_AREA = 120            # px^2: ignore tiny red specks (and the laser dot itself)
-SMOOTH_ALPHA = 0.5               # 3D smoothing per frame (1 = none)
-JUMP_RESET_MM = 300              # bigger jump = new position, don't smooth across it
+JUMP_RESET_MM = 300              # bigger jump = new target position, restart the filter
+KF_MEAS_SD_MM = (6.0, 6.0, 30.0) # stereo noise per axis (X, Y, Z: depth is noisiest)
+KF_ACCEL_SD = 1000.0             # target acceleration allowed, mm/s^2 (tuned in simulation: lower =
+                                 # steadier when still, a bit slower to catch a sudden start)
+LEAD_S = 0.20                    # default aim-ahead time
+LEAD_MIN_SPEED = 100.0           # mm/s: no lead below this, full lead above 2x this
 DEADBAND_DEG = 0.3               # ignore command changes smaller than this (no buzzing)
 MAX_STEP_DEG = 4.0               # per update, so it never jerks
 LOST_HOLD_S = 0.5                # target missing longer than this = "lost", hold still
@@ -85,6 +97,56 @@ def find_target(views, trackers, max_disp, background):
 
 
 STEREO_Q = [None]
+
+
+class MotionFilter:
+    """Constant-velocity Kalman filter, independent per axis: state (position, velocity)."""
+
+    def __init__(self):
+        self.x = None                     # (3, 2): per axis [pos, vel]
+        self.P = None                     # (3, 2, 2) covariance
+        self.t = None
+
+    def reset(self, pos, t):
+        self.x = np.stack([np.asarray(pos, float), np.zeros(3)], axis=1)
+        self.P = np.array([np.diag([s * s, 500.0 ** 2]) for s in KF_MEAS_SD_MM])
+        self.t = t
+
+    def update(self, pos, t):
+        if self.x is None or np.linalg.norm(np.asarray(pos) - self.x[:, 0]) > JUMP_RESET_MM:
+            self.reset(pos, t)
+            return
+        dt = max(1e-3, t - self.t)
+        self.t = t
+        F = np.array([[1.0, dt], [0.0, 1.0]])
+        q = KF_ACCEL_SD ** 2
+        Q = q * np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
+        for i in range(3):
+            x, P = F @ self.x[i], F @ self.P[i] @ F.T + Q          # predict
+            r = KF_MEAS_SD_MM[i] ** 2
+            k = P[:, 0] / (P[0, 0] + r)                          # Kalman gain (measure pos only)
+            self.x[i] = x + k * (pos[i] - x[0])
+            self.P[i] = P - np.outer(k, P[0, :])
+
+    @property
+    def pos(self):
+        return None if self.x is None else self.x[:, 0].copy()
+
+    @property
+    def vel(self):
+        return None if self.x is None else self.x[:, 1].copy()
+
+    def lead_point(self, lead_s):
+        v = self.vel
+        speed = float(np.linalg.norm(v))
+        fade = np.clip((speed - LEAD_MIN_SPEED) / LEAD_MIN_SPEED, 0.0, 1.0)
+        return self.pos + v * lead_s * fade
+
+
+def project_left(Q, P):
+    """3D point (mm, left rectified frame) -> left image pixel."""
+    f, cx, cy = Q[2, 3], -Q[0, 3], -Q[1, 3]
+    return f * P[0] / P[2] + cx, f * P[1] / P[2] + cy
 
 
 class Aimer:
@@ -147,6 +209,9 @@ def main():
     background, bg_request = None, False
     tracking = False
     smooth, last_seen = None, 0.0
+    kf = MotionFilter()
+    lead_on, lead_s = True, LEAD_S
+    aim_P = None
     last_px = None                                   # target (x, y, radius, disparity) in pixels
     msg, msg_until = "idle: R = aim once, T = track", time.time() + 6
     fps, t_prev = 0.0, time.time()
@@ -158,7 +223,9 @@ def main():
     tr_file = open(LOG_DIR / f"track_{stamp}_trace.csv", "w", newline="", buffering=1)
     trace = csv.writer(tr_file)
     trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
-                    "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps"])
+                    "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps",
+                    "raw_X", "raw_Y", "VX", "VY", "VZ", "lead_on", "lead_s",
+                    "aimX", "aimY", "aimZ"])
     print(f"logging to tracking/logs/track_{stamp}_*")
 
     def target_speed():
@@ -171,6 +238,7 @@ def main():
     def log_event(kind, **kw):
         rec = {"t": round(time.time(), 3), "time": time.strftime("%H:%M:%S"), "event": kind,
                "run": run, "tracking": tracking, "backlash": aimer.backlash,
+               "lead_on": lead_on, "lead_s": round(lead_s, 2),
                "cmd": None if turret.pan is None else [round(turret.pan, 2), round(turret.tilt, 2)],
                "want": None if aimer.want is None else [round(float(v), 2) for v in aimer.want]}
         rec.update(kw)
@@ -230,15 +298,18 @@ def main():
             if found:
                 P, (bx, by, br, bd) = found
                 last_px = (bx, by, br, bd)
-                if smooth is None or np.linalg.norm(P - smooth) > JUMP_RESET_MM:
-                    smooth = P
+                if now - last_seen > 1.0:                 # lost for a while: start fresh
+                    kf.reset(P, now)
                 else:
-                    smooth = SMOOTH_ALPHA * P + (1 - SMOOTH_ALPHA) * smooth
+                    kf.update(P, now)
+                smooth = kf.pos
+                aim_P = kf.lead_point(lead_s) if lead_on else smooth
                 last_seen = now
                 history.append((now, smooth.copy()))
-                status = f"target {np.linalg.norm(smooth) / 1000:.2f} m"
+                speed = float(np.linalg.norm(kf.vel))
+                status = f"target {np.linalg.norm(smooth) / 1000:.2f} m  speed {speed / 10:.0f} cm/s"
                 if tracking:
-                    err = aimer.aim_tracking(smooth)
+                    err = aimer.aim_tracking(aim_P)
                     status += f"  {err}" if err else ""
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = "target LOST: holding still"
@@ -250,18 +321,27 @@ def main():
                             *(f"{v:.2f}" for v in (w if w is not None else [np.nan] * 2)),
                             *(f"{v:.2f}" for v in ((turret.pan, turret.tilt) if turret.pan is not None
                                                    else (np.nan, np.nan))),
-                            f"{fps:.1f}"])
+                            f"{fps:.1f}",
+                            *((f"{found[0][0]:.1f}", f"{found[0][1]:.1f}") if found else ("", "")),
+                            *(f"{v:.1f}" for v in (kf.vel if kf.vel is not None else [np.nan] * 3)),
+                            int(lead_on), f"{lead_s:.2f}",
+                            *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3))])
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()
             if found:
                 cv2.circle(L, (int(bx), int(by)), int(max(br, 4)), (0, 255, 0), 2)
                 cv2.drawMarker(L, (int(bx), int(by)), (0, 255, 0), cv2.MARKER_CROSS, 12, 1)
+                if aim_P is not None and aim_P[2] > 100:
+                    ax_, ay_ = project_left(stereo.Q, aim_P)
+                    if 0 <= ax_ < L.shape[1] and 0 <= ay_ < L.shape[0]:
+                        cv2.drawMarker(L, (int(ax_), int(ay_)), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
             canvas = np.hstack([L, R])
             cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 52), (0, 0, 0), -1)
             pos = "idle" if turret.pan is None else f"pan {turret.pan:.1f} tilt {turret.tilt:.1f}"
             mode = ("TRACKING" if tracking else "stopped") + f"  run {run}"
             cv2.putText(canvas, f"{mode}  {pos}  laser {'ON' if laser.is_on else 'off'}  "
-                        f"backlash {'on' if aimer.backlash else 'off'}  bg {'on' if background else 'off'}"
+                        f"backlash {'on' if aimer.backlash else 'off'}  lead {f'{lead_s:.2f}s' if lead_on else 'off'}"
+                        f"  bg {'on' if background else 'off'}"
                         f"  {fps:.0f} fps", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
                         (0, 255, 0) if tracking else (255, 255, 255), 1)
             cv2.putText(canvas, msg if now < msg_until else status, (10, 44),
@@ -276,6 +356,14 @@ def main():
                 laser.set(False)
                 say("STOPPED: tracking off, laser off")
                 log_event("stop")
+            elif key == ord("l"):
+                lead_on = not lead_on
+                say(f"lead {'ON' if lead_on else 'OFF'} ({lead_s:.2f} s)")
+                log_event("lead_toggle")
+            elif key in (ord("["), ord("]")):
+                lead_s = float(np.clip(lead_s + (0.05 if key == ord("]") else -0.05), 0.0, 1.0))
+                say(f"lead time {lead_s:.2f} s")
+                log_event("lead_time")
             elif key == ord("n"):
                 run += 1
                 say(f"run {run} started")
