@@ -16,8 +16,10 @@ Workflow:
   3. Repeat with a NEAR surface (cardboard ~3 ft away) using a smaller region.
      Both distances are needed. P adds a single sample at the current pose.
   4. F = fit. Prints the aim error and saves calibration/turret_calib.json.
-  5. Check: LEFT-CLICK a textured spot in the LEFT view, or press R to aim at the
-     red target. The turret aims, the laser fires, and the miss is measured in cm.
+  5. Check: LEFT-CLICK a spot in the LEFT view, or press R to aim at the red target.
+     The turret aims, the laser fires, and the miss is measured in cm. Textured spots
+     get their depth from stereo matching; plain ones (white wall, sheet) borrow the
+     depth of the nearest laser samples, which measured those surfaces during sweeps.
 
 Keys:  w/s tilt up/down, a/d pan left/right (1 deg; SHIFT = 5 deg)   H home (90/90)
        K laser on/off   1/2 mark sweep corners   G sweep   [ ] { } grid size   P single sample
@@ -200,6 +202,20 @@ def measure_dot(stereo, laser):
     P = to_3d(stereo.Q, xl, yl, d)
     return {"P": [float(v) for v in P], "left_xy": [xl, yl], "right_xy": [xr, yr],
             "disparity": d, "row_diff": dy, "peak": [pl, pr]}, "", on
+
+
+def sample_disparity(samples, x, y, k=4, radius=60.0):
+    """Depth guess for a plain (textureless) spot: the laser samples already measured
+    the room's surfaces, so use the disparity of the nearest ones in the left image."""
+    if not samples:
+        return None, ""
+    xy = np.array([s["left_xy"] for s in samples], float)
+    dist = np.hypot(xy[:, 0] - x, xy[:, 1] - y)
+    near = np.argsort(dist)[:k]
+    if dist[near[0]] > radius:
+        return None, ""
+    d = float(np.median([samples[i]["disparity"] for i in near]))
+    return d, f"depth from {len(near)} nearby laser points"
 
 
 def patch_target(views, x, y, max_disp):
@@ -420,10 +436,14 @@ def main():
                     say("fit first (F)")
                 else:
                     d, why = patch_target(views, x, y, stereo.max_disp)
+                    label = "clicked point"
+                    if d is None:                         # plain surface: borrow laser depth
+                        d, how = sample_disparity(samples, x, y)
+                        label = f"clicked point ({how})"
                     if d is None:
-                        say(f"click: {why}")
+                        say(f"click: {why}, and no laser samples nearby for a depth guess")
                     else:
-                        aim_at(to_3d(stereo.Q, x, y, d), "clicked point")
+                        aim_at(to_3d(stereo.Q, x, y, d), label)
     finally:
         laser.close()
         stereo.close()
