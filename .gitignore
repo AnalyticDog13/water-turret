@@ -22,3 +22,6 @@ tracker_settings.json
 
 # --- Calibration image captures (large, machine-specific) ---
 calibration/captures/
+
+# --- Tracking run logs (machine-specific) ---
+tracking/logs/

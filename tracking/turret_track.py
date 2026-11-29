@@ -14,7 +14,14 @@ Keys (click the window first):
     B      backlash correction on/off (to compare)
     H      save background (take the target out of view first, laser off), C clears it
     E      re-lock exposure
+    N      start a new numbered run (to tell test paths apart in the log)
     Q/Esc  quit (laser off, servos stay where they are)
+
+Everything is logged automatically to tracking/logs/:
+    track_<time>_events.jsonl  one line per R / M / key event, with the miss, target
+                               position, servo commands, backlash on/off, run number
+                               and how fast the target was moving at that moment
+    track_<time>_trace.csv     every frame: target position, servo commands, mode
 
 Backlash: the calibration learned where the turret points when each servo ARRIVES
 FROM BELOW (increasing command). Arriving from above, the gears stop ~0.85 command
@@ -27,8 +34,11 @@ still (it never searches). Keep the target on a table or a stick, away from face
 Run on the Pi desktop:
     cd ~/projects/water-turret && ~/water-turret-env/bin/python tracking/turret_track.py
 """
+import csv
+import json
 import sys
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2
@@ -51,6 +61,7 @@ JUMP_RESET_MM = 300              # bigger jump = new position, don't smooth acro
 DEADBAND_DEG = 0.3               # ignore command changes smaller than this (no buzzing)
 MAX_STEP_DEG = 4.0               # per update, so it never jerks
 LOST_HOLD_S = 0.5                # target missing longer than this = "lost", hold still
+LOG_DIR = ROOT / "tracking" / "logs"
 MIN_SCORE = 0.75
 MIN_SCORE_GUIDED = 0.6
 
@@ -138,6 +149,31 @@ def main():
     smooth, last_seen = None, 0.0
     msg, msg_until = "idle: R = aim once, T = track", time.time() + 6
     fps, t_prev = 0.0, time.time()
+    run = 1
+    history = deque(maxlen=40)                       # (t, smoothed P) for target speed
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    ev_file = open(LOG_DIR / f"track_{stamp}_events.jsonl", "a", buffering=1)
+    tr_file = open(LOG_DIR / f"track_{stamp}_trace.csv", "w", newline="", buffering=1)
+    trace = csv.writer(tr_file)
+    trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
+                    "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps"])
+    print(f"logging to tracking/logs/track_{stamp}_*")
+
+    def target_speed():
+        """Target speed (mm/s) over the last ~0.5 s."""
+        pts = [(t, p) for t, p in history if time.time() - t <= 0.5]
+        if len(pts) < 2 or pts[-1][0] - pts[0][0] < 0.1:
+            return None
+        return float(np.linalg.norm(pts[-1][1] - pts[0][1]) / (pts[-1][0] - pts[0][0]))
+
+    def log_event(kind, **kw):
+        rec = {"t": round(time.time(), 3), "time": time.strftime("%H:%M:%S"), "event": kind,
+               "run": run, "tracking": tracking, "backlash": aimer.backlash,
+               "cmd": None if turret.pan is None else [round(turret.pan, 2), round(turret.tilt, 2)],
+               "want": None if aimer.want is None else [round(float(v), 2) for v in aimer.want]}
+        rec.update(kw)
+        ev_file.write(json.dumps(rec) + "\n")
 
     def say(text, secs=4.0):
         nonlocal msg, msg_until
@@ -147,17 +183,29 @@ def main():
     def measure(label):
         if smooth is None:
             say(f"{label}: no target to compare with")
+            log_event(label, ok=False, why="no target")
             return
         target = smooth.copy()
+        speed = target_speed()
         was_on = laser.is_on
         got, why, _ = measure_dot(stereo, laser)
         laser.set(was_on or tracking)
         if got is None:
             say(f"{label}: dot not measured ({why})", 6)
+            log_event(label, ok=False, why=why, target=[round(float(v), 1) for v in target],
+                      speed_mm_s=speed)
             return
+        miss = sideways_miss(got["P"], target)
+        moving = speed is not None and speed > 50
         say(f"{label}: target at {np.linalg.norm(target) / 1000:.2f} m, dot missed by "
-            f"{sideways_miss(got['P'], target) / 10:.1f} cm (backlash corr. "
-            f"{'on' if aimer.backlash else 'off'})", 8)
+            f"{miss / 10:.1f} cm (backlash corr. {'on' if aimer.backlash else 'off'})"
+            + ("  [target was MOVING]" if moving else ""), 8)
+        log_event(label, ok=True, miss_cm=round(miss / 10, 2),
+                  range_m=round(float(np.linalg.norm(target)) / 1000, 3),
+                  target=[round(float(v), 1) for v in target],
+                  dot=[round(float(v), 1) for v in got["P"]],
+                  dot_left_xy=[round(v, 1) for v in got["left_xy"]],
+                  speed_mm_s=None if speed is None else round(speed, 1))
 
     cv2.namedWindow(WINDOW)
     try:
@@ -179,6 +227,7 @@ def main():
                 else:
                     smooth = SMOOTH_ALPHA * P + (1 - SMOOTH_ALPHA) * smooth
                 last_seen = now
+                history.append((now, smooth.copy()))
                 status = f"target {np.linalg.norm(smooth) / 1000:.2f} m"
                 if tracking:
                     err = aimer.aim_tracking(smooth)
@@ -186,6 +235,14 @@ def main():
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = "target LOST: holding still"
 
+            w = aimer.want
+            trace.writerow([f"{now:.3f}", run, int(tracking), int(aimer.backlash), int(bool(found)),
+                            *(f"{v:.1f}" for v in (smooth if smooth is not None else [np.nan] * 3)),
+                            f"{found[0][2]:.1f}" if found else "",
+                            *(f"{v:.2f}" for v in (w if w is not None else [np.nan] * 2)),
+                            *(f"{v:.2f}" for v in ((turret.pan, turret.tilt) if turret.pan is not None
+                                                   else (np.nan, np.nan))),
+                            f"{fps:.1f}"])
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()
             if found:
@@ -194,7 +251,7 @@ def main():
             canvas = np.hstack([L, R])
             cv2.rectangle(canvas, (0, 0), (canvas.shape[1], 52), (0, 0, 0), -1)
             pos = "idle" if turret.pan is None else f"pan {turret.pan:.1f} tilt {turret.tilt:.1f}"
-            mode = "TRACKING" if tracking else "stopped"
+            mode = ("TRACKING" if tracking else "stopped") + f"  run {run}"
             cv2.putText(canvas, f"{mode}  {pos}  laser {'ON' if laser.is_on else 'off'}  "
                         f"backlash {'on' if aimer.backlash else 'off'}  bg {'on' if background else 'off'}"
                         f"  {fps:.0f} fps", (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
@@ -210,19 +267,27 @@ def main():
                 tracking = False
                 laser.set(False)
                 say("STOPPED: tracking off, laser off")
+                log_event("stop")
+            elif key == ord("n"):
+                run += 1
+                say(f"run {run} started")
+                log_event("new_run")
             elif key == ord("t"):
                 tracking = not tracking
                 laser.set(tracking)
                 aimer.want = None if tracking else aimer.want   # first move is precise
                 say("tracking ON" if tracking else "tracking off")
+                log_event("tracking_on" if tracking else "tracking_off")
             elif key == ord("r"):
                 if not found:
                     say(f"aim once: {why}")
+                    log_event("aim once", ok=False, why=why)
                 else:
                     tracking = False
                     err = aimer.precise(smooth)
                     if err:
                         say(f"aim once: {err}")
+                        log_event("aim once", ok=False, why=err)
                     else:
                         time.sleep(SETTLE_S)
                         laser.set(True)
@@ -234,6 +299,7 @@ def main():
             elif key == ord("b"):
                 aimer.backlash = not aimer.backlash
                 say(f"backlash correction {'ON' if aimer.backlash else 'OFF'}")
+                log_event("backlash_toggle")
             elif key == ord("h"):
                 bg_request = True
             elif key == ord("c"):
@@ -244,6 +310,8 @@ def main():
                 background = None
                 say("exposure re-locked (background cleared: press H again)")
     finally:
+        ev_file.close()
+        tr_file.close()
         laser.close()
         stereo.close()
         cv2.destroyAllWindows()
