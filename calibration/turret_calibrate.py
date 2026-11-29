@@ -65,7 +65,8 @@ RAMP_DT = 0.02
 MIN_PEAK = 25                    # laser-on minus laser-off, red channel, to count as a dot
 MAX_DOT_AREA = 1500
 MAX_ROW_DIFF = 4.0               # rectified rows must agree (left vs right dot)
-PATCH = 12                       # half-size of the patch used for click-to-aim matching
+PATCH_SIZES = (12, 24, 40)       # half-sizes tried in turn for click-to-aim matching
+                                 # (bigger patches catch faint folds/shading on plain surfaces)
 MIN_PATCH_SCORE = 0.8
 
 CALIB_OUT = HERE / "turret_calib.json"
@@ -204,30 +205,43 @@ def measure_dot(stereo, laser):
             "disparity": d, "row_diff": dy, "peak": [pl, pr]}, "", on
 
 
-def sample_disparity(samples, x, y, k=4, radius=60.0):
+def sample_disparity(samples, x, y, k=4, radius=40.0):
     """Depth guess for a plain (textureless) spot: the laser samples already measured
-    the room's surfaces, so use the disparity of the nearest ones in the left image."""
+    the room's surfaces, so use the disparity of the nearest ones in the left image,
+    but only if they agree (all on the same surface, not straddling an edge)."""
     if not samples:
-        return None, ""
+        return None, "no laser samples nearby"
     xy = np.array([s["left_xy"] for s in samples], float)
     dist = np.hypot(xy[:, 0] - x, xy[:, 1] - y)
-    near = np.argsort(dist)[:k]
-    if dist[near[0]] > radius:
-        return None, ""
-    d = float(np.median([samples[i]["disparity"] for i in near]))
-    return d, f"depth from {len(near)} nearby laser points"
+    near = [i for i in np.argsort(dist)[:k] if dist[i] <= radius]
+    if not near:
+        return None, "no laser samples nearby"
+    ds = np.array([samples[i]["disparity"] for i in near])
+    if ds.max() > 1.15 * ds.min():
+        return None, "nearby laser points are at different depths (near an edge?)"
+    return float(np.median(ds)), f"depth from {len(near)} nearby laser points"
 
 
 def patch_target(views, x, y, max_disp):
-    """3D point at a clicked spot (LEFT rectified view) by matching a patch along the row."""
+    """3D point at a clicked spot (LEFT rectified view): match a patch along the row,
+    trying bigger patches when the small one has too little texture or matches poorly."""
     gl = cv2.cvtColor(views["left"], cv2.COLOR_BGR2GRAY)
     gr = cv2.cvtColor(views["right"], cv2.COLOR_BGR2GRAY)
+    why = ""
+    for half in PATCH_SIZES:
+        d, why = _match_patch(gl, gr, x, y, half, max_disp)
+        if d is not None:
+            return d, ""
+    return None, why
+
+
+def _match_patch(gl, gr, x, y, half, max_disp):
     h, w = gl.shape
-    x0, x1, y0, y1 = x - PATCH, x + PATCH + 1, y - PATCH, y + PATCH + 1
+    x0, x1, y0, y1 = x - half, x + half + 1, y - half, y + half + 1
     if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
         return None, "too close to the edge"
     tmpl = gl[y0:y1, x0:x1]
-    if tmpl.std() < 8:
+    if tmpl.std() < (8 if half <= 12 else 4):
         return None, "no texture there: click on an edge or pattern"
     sx0 = max(0, x0 - int(max_disp))
     sx1 = x1 - 1
@@ -238,6 +252,10 @@ def patch_target(views, x, y, max_disp):
     _, score, _, (mx, my) = cv2.minMaxLoc(res)
     if score < MIN_PATCH_SCORE:
         return None, f"no confident match ({score:.2f})"
+    other = res[my].copy()                                  # a smooth surface can match
+    other[max(0, mx - 4):mx + 5] = -1                       # equally well a few px away
+    if other.max() > score - 0.02:
+        return None, "ambiguous match (plain surface)"
     dx = 0.0
     if 0 < mx < res.shape[1] - 1:
         l, c, r = res[my, mx - 1], res[my, mx], res[my, mx + 1]
@@ -441,7 +459,7 @@ def main():
                         d, how = sample_disparity(samples, x, y)
                         label = f"clicked point ({how})"
                     if d is None:
-                        say(f"click: {why}, and no laser samples nearby for a depth guess")
+                        say(f"click: {why}; {how}", 5)
                     else:
                         aim_at(to_3d(stereo.Q, x, y, d), label)
     finally:
