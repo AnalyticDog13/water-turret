@@ -20,7 +20,9 @@ Test procedure (distances in FEET, tape from the front of the camera lenses to
 the front face of the target): follow the on-screen prompt, wait for the
 reading to settle, press SPACE or middle-click to log. "LEFT/RIGHT edge" =
 same straight-ahead distance, slid sideways toward the edge of the view.
-U = undo last log, L = re-lock exposure, Q = quit (results table + CSV).
+U = undo last log, L = re-lock exposure, H = save background (take the target OUT
+of view first; afterwards only NEW red things count), B = clear background,
+Q = quit (results table + CSV).
 
 Run on the Pi:
     cd ~/projects/water-turret && ~/water-turret-env/bin/python calibration/stereo_depth_test.py
@@ -62,7 +64,7 @@ MIN_Z_M = 0.3                # nearest distance searched without a guess
 ROW_SLACK_PX = 3             # allow this much vertical misalignment in the search
 MIN_MATCH_SCORE = 0.75       # normalized cross-correlation needed to accept a match
 SMOOTH_S = 1.0               # readout = median over the last second
-WINDOW = "Stereo depth test (SPACE/middle-click log, U undo, L relock, Q quit)"
+WINDOW = "Stereo depth test (SPACE/middle-click log, U undo, L relock, H background, Q quit)"
 _DILATE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
 
 
@@ -101,8 +103,22 @@ def lock_exposure(cams, settle_s=1.5):
     return ctrl
 
 
-def find_blobs(tracker, frame):
+BG_DIFF = 30                 # min colour change vs the saved background to count as "new"
+_BG_GROW = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+
+
+def foreground(frame, background):
+    """Mask of pixels that changed since the saved background (H key)."""
+    diff = cv2.absdiff(frame, background).max(axis=2)
+    fg = (diff > BG_DIFF).astype(np.uint8) * 255
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    return cv2.dilate(fg, _BG_GROW)
+
+
+def find_blobs(tracker, frame, background=None):
     mask = tracker._color_mask(frame)
+    if background is not None:          # keep only red things that weren't there before
+        mask = cv2.bitwise_and(mask, foreground(frame, background))
     return sorted(tracker._find_candidates(mask), key=lambda b: -b.area), mask
 
 
@@ -208,7 +224,9 @@ def main():
     cv2.namedWindow(WINDOW)
     cv2.setMouseCallback(WINDOW, on_mouse)
     msg, msg_until = "", 0.0
-    print("SPACE / middle-click = log reading, U = undo, L = re-lock exposure, Q = quit")
+    background, bg_request = {}, False
+    print("SPACE / middle-click = log reading, U = undo, L = re-lock exposure, "
+          "H = save background (target OUT of view), B = clear background, Q = quit")
 
     try:
         while True:
@@ -217,7 +235,12 @@ def main():
                 frame, _, _ = grab(cams[side])
                 m1, m2 = maps[side]
                 views[side] = cv2.remap(frame, m1, m2, cv2.INTER_LINEAR)
-                blobs[side], masks[side] = find_blobs(trackers[side], views[side])
+                blobs[side], masks[side] = find_blobs(trackers[side], views[side], background.get(side))
+            if bg_request:                       # H pressed: remember the scene WITHOUT the target
+                background = {s: views[s].copy() for s in views}
+                bg_request = False
+                history.clear()
+                msg, msg_until = "background saved: only NEW red things count", time.time() + 2.0
             now = time.time()
 
             pair = mask_match(blobs["left"], blobs["right"])
@@ -270,6 +293,10 @@ def main():
             cv2.putText(canvas, sub, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
             cv2.putText(canvas, f"logged {len(logs)}: {prompt}", (10, FRAME_SIZE[1] - 15),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 255), 2)
+            cv2.putText(canvas, "background: SET (B clears)" if background else
+                        "background: none (H = save, with target out of view)",
+                        (10, FRAME_SIZE[1] - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                        (0, 255, 0) if background else (200, 200, 200), 1)
             if now < msg_until:
                 cv2.putText(canvas, msg, (FRAME_SIZE[0] + 10, FRAME_SIZE[1] - 15),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.65, (0, 255, 0), 2)
@@ -281,7 +308,17 @@ def main():
             if key == ord("l"):
                 lock_exposure(cams)
                 history.clear()
-                msg, msg_until = "exposure re-locked", time.time() + 1.5
+                if background:                  # brightness changed: old background no longer matches
+                    background = {}
+                    msg, msg_until = "exposure re-locked: background cleared, press H again", time.time() + 2.5
+                else:
+                    msg, msg_until = "exposure re-locked", time.time() + 1.5
+            if key == ord("h"):
+                bg_request = True
+            if key == ord("b"):
+                background = {}
+                history.clear()
+                msg, msg_until = "background cleared", time.time() + 1.5
             if key == ord(" ") or clicked["log"]:
                 clicked["log"] = False
                 if len(history) >= 5:
