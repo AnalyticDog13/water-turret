@@ -25,3 +25,4 @@ calibration/captures/
 
 # --- Tracking run logs (machine-specific) ---
 tracking/logs/
+tracking/models/
