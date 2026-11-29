@@ -9,7 +9,10 @@ servo scale/offset, laser offset). After that the turret can aim at any 3D point
 Workflow:
   1. Jog the turret (WASD) with the laser on (K) to find the region where the dot
      lands on surfaces both cameras can see. Mark two opposite corners with 1 and 2.
-  2. G = sweep a 5x5 grid between the corners (servos move only when you press G).
+  2. G = sweep a grid between the corners (servos move only when you press G).
+     [ / ] change the grid size by 1, { / } by 5 (2x2 up to 50x50; the screen shows
+     the estimated time). For an unattended run, mark the corners of the whole view,
+     pick ~12-20, press G and leave (keep people and pets out of the laser's path).
   3. Repeat with a NEAR surface (cardboard ~3 ft away) using a smaller region.
      Both distances are needed. P adds a single sample at the current pose.
   4. F = fit. Prints the aim error and saves calibration/turret_calib.json.
@@ -17,7 +20,7 @@ Workflow:
      red target. The turret aims, the laser fires, and the miss is measured in cm.
 
 Keys:  w/s tilt up/down, a/d pan left/right (1 deg; SHIFT = 5 deg)   H home (90/90)
-       K laser on/off   1/2 mark sweep corners   G sweep   P single sample
+       K laser on/off   1/2 mark sweep corners   G sweep   [ ] { } grid size   P single sample
        X delete last sample   F fit   R aim at red target   E re-lock exposure
        Q / Esc quit (laser off, servos stay where they are)
 
@@ -49,7 +52,9 @@ PAN_CH, TILT_CH = 0, 1           # same as ~/pan_tilt.py
 LASER_PIN = 17                   # GPIO17 = physical pin 11
 HOME = (90.0, 90.0)
 LIMITS = tm.SERVO_LIMITS         # 5-175, same as ~/pan_tilt.py
-GRID_N = 5
+GRID_N = 5                       # starting grid size; [ ] { } change it (2-50)
+GRID_MAX = 50
+SEC_PER_POINT = 1.6              # measured: move + settle + laser off/on capture
 SETTLE_S = 0.8                   # wait after a move before capturing
 APPROACH_DEG = 3.0               # always approach a target from the same side (backlash)
 RAMP_STEP_DEG = 2.0
@@ -265,6 +270,7 @@ def main():
     turret = Turret()
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
     corners = {}
+    grid = {"n": GRID_N}
     msg, msg_until = "servos idle: H = center at 90/90, or jog with WASD", time.time() + 6
     click = {"pt": None}
 
@@ -295,7 +301,8 @@ def main():
         cor = " ".join(f"{k}:({v[0]:.0f},{v[1]:.0f})" for k, v in sorted(corners.items()))
         fit_txt = f"fit RMS {model['rms_mm']/10:.1f} cm" if model else "not fitted"
         cv2.putText(canvas, f"{pos}   laser {'ON' if laser.is_on else 'off'}   samples {len(samples)}"
-                    f"   {fit_txt}   corners {cor or '-'}", (10, 22),
+                    f"   {fit_txt}   corners {cor or '-'}   grid {grid['n']}x{grid['n']} "
+                    f"~{grid['n'] ** 2 * SEC_PER_POINT / 60:.0f}min", (10, 22),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
         if extra or time.time() < msg_until:
             cv2.putText(canvas, extra or msg, (10, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
@@ -305,8 +312,8 @@ def main():
 
     def sweep():
         (p1, t1), (p2, t2) = corners["1"], corners["2"]
-        pans = np.linspace(min(p1, p2), max(p1, p2), GRID_N)
-        tilts = np.linspace(min(t1, t2), max(t1, t2), GRID_N)
+        pans = np.linspace(min(p1, p2), max(p1, p2), grid["n"])
+        tilts = np.linspace(min(t1, t2), max(t1, t2), grid["n"])
         order = [(p, t) for i, t in enumerate(tilts) for p in (pans if i % 2 == 0 else pans[::-1])]
         ok = 0
         for k, (p, t) in enumerate(order):
@@ -365,6 +372,11 @@ def main():
             elif key in (ord("1"), ord("2")) and turret.pan is not None:
                 corners[chr(key)] = (turret.pan, turret.tilt)
                 say(f"corner {chr(key)} = pan {turret.pan:.0f}, tilt {turret.tilt:.0f}")
+            elif key in (ord("["), ord("]"), ord("{"), ord("}")):
+                d = {ord("["): -1, ord("]"): 1, ord("{"): -5, ord("}"): 5}[key]
+                grid["n"] = int(np.clip(grid["n"] + d, 2, GRID_MAX))
+                n = grid["n"]
+                say(f"grid {n}x{n} = {n * n} points, about {n * n * SEC_PER_POINT / 60:.0f} min")
             elif key == ord("g"):
                 if len(corners) < 2:
                     say("mark two corners first (jog, then 1 and 2)")
