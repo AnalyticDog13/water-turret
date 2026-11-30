@@ -1,4 +1,13 @@
-"""Tracking mode, step 1: point the laser at the red target, then follow it. DRY: no valve.
+"""Tracking + basic fire control: follow the red target, and (only when ARMED) spray it.
+
+FIRE CONTROL (valve on GPIO27). Starts DISARMED, every time. It fires only if ALL are true:
+ARMED (X), tracking (T), target seen this frame, 1-6 m away, and the aim within
+FIRE_TOL_CM of the (arc-corrected, lead) aim point for 2 frames in a row. Then:
+burst 0.3 s, at least 0.4 s closed, at most 5 s open per 10 s (coil heat).
+Disarms on SPACE, Q, tracking off, or target lost. A watchdog thread closes the
+valve if the main loop stalls, and the valve closes on exit/crash.
+Arc: the stream drops with distance^2, so the turret aims higher by
+ARC (cm at 3 m) * (distance / 3 m)^2.  , / . = lower/raise the arc by 2 cm.
 
 Pipeline per frame:
     red blobs in both cameras -> match left/right -> disparity -> 3D point (mm)
@@ -22,6 +31,8 @@ Keys (click the window first):
     from ~15 stereo readings) only blobs of the right pixel size for their distance.
     V      start/stop recording the window to tracking/recordings/ (video of exactly
            what's on screen, cropped to the program's view, real-time speed)
+    X      ARM / DISARM the water (red ARMED banner). SPACE also disarms.
+    , / .  arc correction -/+ 2 cm (aim higher for the stream's drop), shown on screen
     N      start a new numbered run (to tell test paths apart in the log)
     L      lead (aim ahead of a moving target) on/off;  [ / ]  lead time -/+ 0.05 s
 
@@ -53,6 +64,7 @@ Run on the Pi desktop:
 import csv
 import json
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -94,6 +106,16 @@ SHAPE_MAX_ASPECT = 1.8           # bounding box long/short side (allows some mot
 SIZE_TOL = (0.6, 1.7)            # measured radius / expected radius for its distance
 SIZE_SAMPLES = 15                # stereo readings averaged to learn the real size
 PREDICT_GATE_PX = 80
+VALVE_PIN = 27                   # GPIO27 = physical pin 13 (MOSFET module TRIG)
+FIRE_MIN_MM, FIRE_MAX_MM = 1000, 6000
+FIRE_TOL_CM = 10.0               # aim must be this close to the aim point (balloon ~25 cm wide)
+FIRE_ON_FRAMES = 2               # ...for this many frames in a row
+BURST_S = 0.3
+COOLDOWN_S = 0.4
+MAX_OPEN_S = 1.0                 # hard cap for any single opening
+DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 10.0, 5.0
+WATCHDOG_S = 0.3                 # main loop silent this long while open -> close
+ARC_STEP_CM = 2.0
 MATCH_MAX_HALF = 18              # px: template half-size cap for left/right matching (speed)
 MAX_EXPOSURE_US = 10000          # 10 ms: a ball at 3 m/s blurs 3 cm instead of 15 cm at 50 ms
                                  # (gain goes up to compensate; noisier in a dim room)
@@ -138,6 +160,15 @@ def teach_color(frame):
             "s_min": int(max(50, np.percentile(px[:, 1], 10) * 0.6)),
             "v_min": int(max(30, np.percentile(px[:, 2], 10) * 0.5)),
             "hue_center": round(float(mean), 1)}, ""
+
+
+def with_arc(P, arc_cm):
+    """Raise the aim point to allow for the stream's drop: arc_cm at 3 m, scaling with Z^2."""
+    if P is None or arc_cm <= 0:
+        return P
+    P = np.array(P, float)
+    P[1] -= arc_cm * 10 * (P[2] / 3000.0) ** 2           # Y is down: subtract to aim higher
+    return P
 
 
 def target_label(color):
@@ -286,6 +317,69 @@ class Recorder:
         self.w.release()
 
 
+class Valve:
+    """Solenoid valve with burst timing, duty limit and a watchdog. Closed by default."""
+
+    def __init__(self):
+        from gpiozero import OutputDevice
+        self.dev = OutputDevice(VALVE_PIN, active_high=True, initial_value=False)
+        self.lock = threading.Lock()
+        self.is_open, self.open_until, self.closed_at = False, 0.0, 0.0
+        self.history = deque()                    # (opened, closes) times
+        self.heartbeat, self.alive = time.time(), True
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _close_locked(self):
+        self.dev.off()
+        if self.is_open:
+            self.closed_at = time.time()
+        self.is_open = False
+
+    def burst(self, dur):
+        """Open for dur seconds if allowed. Returns (fired, reason)."""
+        now = time.time()
+        with self.lock:
+            if self.is_open:
+                return False, "already open"
+            if now - self.closed_at < COOLDOWN_S:
+                return False, "cooldown"
+            while self.history and self.history[0][1] < now - DUTY_WINDOW_S:
+                self.history.popleft()
+            used = sum(min(b, now) - max(a, now - DUTY_WINDOW_S) for a, b in self.history)
+            if used + dur > DUTY_MAX_OPEN_S:
+                return False, "duty limit (coil heat)"
+            dur = min(dur, MAX_OPEN_S)
+            self.dev.on()
+            self.is_open, self.open_until = True, now + dur
+            self.history.append((now, now + dur))
+            return True, ""
+
+    def update(self):
+        """Call every frame: heartbeat + close when the burst is over."""
+        with self.lock:
+            self.heartbeat = time.time()
+            if self.is_open and self.heartbeat >= self.open_until:
+                self._close_locked()
+
+    def close(self):
+        with self.lock:
+            self._close_locked()
+
+    def _watch(self):
+        while self.alive:
+            time.sleep(0.02)
+            with self.lock:
+                t = time.time()
+                if self.is_open and (t >= self.open_until or t - self.heartbeat > WATCHDOG_S):
+                    self._close_locked()
+
+    def shutdown(self):
+        self.alive = False
+        self.close()
+        self.dev.close()
+        subprocess.run(["pinctrl", "set", str(VALVE_PIN), "op", "dl"], check=False)
+
+
 def project_left(Q, P):
     """3D point (mm, left rectified frame) -> left image pixel."""
     f, cx, cy = Q[2, 3], -Q[0, 3], -Q[1, 3]
@@ -346,6 +440,8 @@ def main():
     model = tm.load(CALIB_OUT)
     print(f"turret calibration: RMS {model['rms_mm'] / 10:.1f} cm ({model['rms_deg']:.2f} deg)")
     stereo, laser, turret = Stereo(), Laser(), Turret()
+    valve = Valve()                                  # closed; opens only when ARMED and on target
+    armed, on_frames, arc_cm, last_fire = False, 0, 0.0, None
     STEREO_Q[0] = stereo.Q
     lock_exposure(stereo.cams, max_exposure_us=MAX_EXPOSURE_US)
     aimer = Aimer(turret, model["params"])
@@ -375,7 +471,8 @@ def main():
     trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
                     "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps",
                     "raw_X", "raw_Y", "VX", "VY", "VZ", "lead_on", "lead_s",
-                    "aimX", "aimY", "aimZ", "how", "ms_grab", "ms_proc", "ms_draw", "ms_find"])
+                    "aimX", "aimY", "aimZ", "how", "ms_grab", "ms_proc", "ms_draw", "ms_find",
+                    "armed", "valve_open", "aim_err_cm", "arc_cm"])
     print(f"logging to tracking/logs/track_{stamp}_*")
 
     def target_speed():
@@ -475,6 +572,7 @@ def main():
                     kf.update(P, now)
                 smooth = kf.pos
                 aim_P = kf.lead_point(lead_s) if lead_on else smooth
+                aim_P = with_arc(aim_P, arc_cm)
                 last_seen = now
                 history.append((now, smooth.copy()))
                 speed = float(np.linalg.norm(kf.vel))
@@ -485,11 +583,35 @@ def main():
             elif tracking and kf.x is not None and now - last_seen <= COAST_S:
                 # brief dropout: keep moving with the predicted path instead of freezing
                 ahead = (now - kf.t) + (lead_s if lead_on else 0.0)
-                aim_P = kf.pos + kf.vel * ahead
+                aim_P = with_arc(kf.pos + kf.vel * ahead, arc_cm)
                 aimer.aim_tracking(aim_P)
                 status = f"coasting ({why})"
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = f"target LOST: holding still ({why})"
+                if armed:
+                    armed = False
+                    valve.close()
+                    say("DISARMED: target lost", 5)
+                    log_event("disarm", why="target lost")
+
+            # ---- fire control (only when ARMED)
+            valve.update()
+            on_target, aim_err_cm = False, None
+            if found and tracking and aimer.want is not None and aim_P is not None:
+                pan_i, tilt_i, _, clamped = tm.aim(aimer.params, aim_P)
+                prm = aimer.params
+                d_deg = np.hypot((pan_i - aimer.want[0]) * prm[7], (tilt_i - aimer.want[1]) * prm[9])
+                z = float(np.linalg.norm(aim_P))
+                aim_err_cm = z * np.tan(np.radians(d_deg)) / 10
+                on_target = (not clamped and FIRE_MIN_MM <= z <= FIRE_MAX_MM
+                             and aim_err_cm <= FIRE_TOL_CM)
+            on_frames = on_frames + 1 if on_target else 0
+            if armed and on_frames >= FIRE_ON_FRAMES:
+                fired, why_not = valve.burst(BURST_S)
+                if fired:
+                    last_fire = now
+                    log_event("fire", dist_m=round(float(np.linalg.norm(aim_P)) / 1000, 2),
+                              aim_err_cm=round(aim_err_cm, 1), arc_cm=arc_cm, burst_s=BURST_S)
 
             ms_proc = (time.perf_counter() - t_loop) * 1000 - ms_grab
             w = aimer.want
@@ -504,7 +626,9 @@ def main():
                             *(f"{v:.1f}" for v in (kf.vel if kf.vel is not None else [np.nan] * 3)),
                             int(lead_on), f"{lead_s:.2f}",
                             *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3)),
-                            why, f"{ms_grab:.1f}", f"{ms_proc:.1f}", f"{ms_draw:.1f}", f"{ms_find:.1f}"])
+                            why, f"{ms_grab:.1f}", f"{ms_proc:.1f}", f"{ms_draw:.1f}", f"{ms_find:.1f}",
+                            int(armed), int(valve.is_open),
+                            "" if aim_err_cm is None else f"{aim_err_cm:.1f}", f"{arc_cm:.0f}"])
             t_draw = time.perf_counter()
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()
@@ -534,6 +658,15 @@ def main():
                 cv2.circle(canvas, (canvas.shape[1] - 70, 26), 8, (0, 0, 255), -1)
                 cv2.putText(canvas, f"REC {now - rec.t0:.0f}s", (canvas.shape[1] - 56, 32),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
+            if armed:
+                label = "FIRING" if valve.is_open else "ARMED"
+                cv2.rectangle(canvas, (canvas.shape[1] - 230, 56), (canvas.shape[1] - 10, 100),
+                              (0, 0, 255), -1)
+                cv2.putText(canvas, label, (canvas.shape[1] - 215, 90), cv2.FONT_HERSHEY_SIMPLEX,
+                            1.1, (255, 255, 255), 3)
+            cv2.putText(canvas, f"arc +{arc_cm:.0f} cm @3m" + (f"   aim err {aim_err_cm:.0f} cm"
+                        if aim_err_cm is not None else ""), (10, canvas.shape[0] - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
             cv2.imshow(WINDOW, canvas)
             key = cv2.waitKey(1) & 0xFF
             ms_draw = (time.perf_counter() - t_draw) * 1000      # logged with the next frame
@@ -543,10 +676,22 @@ def main():
             if key in (ord("q"), 27) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break
             if key == ord(" "):
-                tracking = False
+                tracking, armed = False, False
+                valve.close()
                 laser.set(False)
-                say("STOPPED: tracking off, laser off")
+                say("STOPPED: disarmed, tracking off, laser off")
                 log_event("stop")
+            elif key == ord("x"):
+                armed = not armed
+                if not armed:
+                    valve.close()
+                say("ARMED: will spray when on target (X or SPACE to disarm)" if armed
+                    else "disarmed", 6)
+                log_event("arm" if armed else "disarm")
+            elif key in (ord(","), ord(".")):
+                arc_cm = max(0.0, arc_cm + (ARC_STEP_CM if key == ord(".") else -ARC_STEP_CM))
+                say(f"arc correction +{arc_cm:.0f} cm at 3 m")
+                log_event("arc", arc_cm=arc_cm)
             elif key == ord("l"):
                 lead_on = not lead_on
                 say(f"lead {'ON' if lead_on else 'OFF'} ({lead_s:.2f} s)")
@@ -562,6 +707,10 @@ def main():
             elif key == ord("t"):
                 tracking = not tracking
                 laser.set(tracking)
+                if not tracking and armed:
+                    armed = False
+                    valve.close()
+                    log_event("disarm", why="tracking off")
                 aimer.want = None if tracking else aimer.want   # first move is precise
                 say("tracking ON" if tracking else "tracking off")
                 log_event("tracking_on" if tracking else "tracking_off")
@@ -629,6 +778,7 @@ def main():
                 background = None
                 say("exposure re-locked (background cleared: press H again)")
     finally:
+        valve.shutdown()                                 # valve closed no matter what
         if rec is not None:
             rec.close()
             print(f"saved {rec.path.name}")
