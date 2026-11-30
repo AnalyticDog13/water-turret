@@ -4,7 +4,8 @@ FIRE CONTROL (valve on GPIO27). Starts DISARMED, every time. It fires only if AL
 ARMED (X), tracking (T), target seen this frame, 1-6 m away, and the aim within
 FIRE_TOL_CM of the (arc-corrected, lead) aim point for 2 frames in a row. Then:
 burst 0.3 s, at least 0.4 s closed, at most 5 s open per 10 s (coil heat).
-Disarms on SPACE, Q, tracking off, or target lost. A watchdog thread closes the
+Stays ARMED with no target in view (arm first, it fires when the target shows up).
+Disarms only on X, SPACE, T (tracking off) or Q. X also switches tracking on. A watchdog thread closes the
 valve if the main loop stalls, and the valve closes on exit/crash.
 After shooting (disarm by X/SPACE/T, target lost, or quit) the turret returns to a
 REST pose, straight ahead and level, so leftover water drains out of the nozzle
@@ -450,17 +451,20 @@ def main():
     armed, on_frames, arc_cm, last_fire = False, 0, 0.0, None
     fired_since_rest = False
 
-    def go_rest(reason):
-        """Straight ahead and level (from the calibration), so the nozzle drains forward."""
+    def go_rest(reason, keep_tracking=False):
+        """Straight ahead and level (from the calibration), so the nozzle drains forward.
+        keep_tracking: stay tracking (and armed) so it re-aims when the target comes back."""
         nonlocal fired_since_rest, tracking
         if not fired_since_rest:
             return
         prm = aimer.params
-        tracking = False                              # otherwise tracking would aim it away again
+        if not keep_tracking:
+            tracking = False                          # otherwise tracking would aim it away again
         turret.move(float(np.clip(prm[6], *LIMITS)), float(np.clip(prm[8], *LIMITS)))
-        aimer.want = None
+        aimer.want = None                             # next aim starts with a precise move
         fired_since_rest = False
-        say(f"done shooting ({reason}): turret parked straight and level (T to track again)", 6)
+        say(f"done shooting ({reason}): parked straight and level"
+            + ("; still armed, waiting for the target" if keep_tracking and armed else ""), 6)
         log_event("rest", why=reason)
     STEREO_Q[0] = stereo.Q
     max_exp = MAX_EXPOSURE_US                      # --max-exposure-us N: longer for slow targets
@@ -611,12 +615,8 @@ def main():
                 status = f"coasting ({why})"
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = f"target LOST: holding still ({why})"
-                if armed:
-                    armed = False
-                    valve.close()
-                    say("DISARMED: target lost", 5)
-                    log_event("disarm", why="target lost")
-                    go_rest("target lost")
+                valve.close()
+                go_rest("target lost", keep_tracking=True)   # stays armed: fires when it's back
 
             # ---- fire control (only when ARMED)
             valve.update()
@@ -709,6 +709,11 @@ def main():
                 go_rest("stopped")
             elif key == ord("x"):
                 armed = not armed
+                if armed and not tracking:                    # arming also starts tracking
+                    tracking = True
+                    laser.set(True)
+                    aimer.want = None
+                    log_event("tracking_on")
                 if not armed:
                     valve.close()
                     go_rest("disarmed")
