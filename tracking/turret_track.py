@@ -6,6 +6,9 @@ FIRE_TOL_CM of the (arc-corrected, lead) aim point for 2 frames in a row. Then:
 burst 0.3 s, at least 0.4 s closed, at most 5 s open per 10 s (coil heat).
 Disarms on SPACE, Q, tracking off, or target lost. A watchdog thread closes the
 valve if the main loop stalls, and the valve closes on exit/crash.
+After shooting (disarm by X/SPACE/T, target lost, or quit) the turret returns to a
+REST pose, straight ahead and level, so leftover water drains out of the nozzle
+instead of running back onto the servos.
 Arc: the stream drops with distance^2, so the turret aims higher by
 ARC (cm at 3 m) * (distance / 3 m)^2.  , / . = lower/raise the arc by 2 cm.
 
@@ -445,6 +448,20 @@ def main():
     stereo, laser, turret = Stereo(), Laser(), Turret()
     valve = Valve()                                  # closed; opens only when ARMED and on target
     armed, on_frames, arc_cm, last_fire = False, 0, 0.0, None
+    fired_since_rest = False
+
+    def go_rest(reason):
+        """Straight ahead and level (from the calibration), so the nozzle drains forward."""
+        nonlocal fired_since_rest, tracking
+        if not fired_since_rest:
+            return
+        prm = aimer.params
+        tracking = False                              # otherwise tracking would aim it away again
+        turret.move(float(np.clip(prm[6], *LIMITS)), float(np.clip(prm[8], *LIMITS)))
+        aimer.want = None
+        fired_since_rest = False
+        say(f"done shooting ({reason}): turret parked straight and level (T to track again)", 6)
+        log_event("rest", why=reason)
     STEREO_Q[0] = stereo.Q
     max_exp = MAX_EXPOSURE_US                      # --max-exposure-us N: longer for slow targets
     if "--max-exposure-us" in sys.argv:            # (balloons) or at night, shorter for fast balls
@@ -599,6 +616,7 @@ def main():
                     valve.close()
                     say("DISARMED: target lost", 5)
                     log_event("disarm", why="target lost")
+                    go_rest("target lost")
 
             # ---- fire control (only when ARMED)
             valve.update()
@@ -616,6 +634,7 @@ def main():
                 fired, why_not = valve.burst(BURST_S)
                 if fired:
                     last_fire = now
+                    fired_since_rest = True
                     log_event("fire", dist_m=round(float(np.linalg.norm(aim_P)) / 1000, 2),
                               aim_err_cm=round(aim_err_cm, 1), arc_cm=arc_cm, burst_s=BURST_S)
 
@@ -687,10 +706,12 @@ def main():
                 laser.set(False)
                 say("STOPPED: disarmed, tracking off, laser off")
                 log_event("stop")
+                go_rest("stopped")
             elif key == ord("x"):
                 armed = not armed
                 if not armed:
                     valve.close()
+                    go_rest("disarmed")
                 say("ARMED: will spray when on target (X or SPACE to disarm)" if armed
                     else "disarmed", 6)
                 log_event("arm" if armed else "disarm")
@@ -717,6 +738,7 @@ def main():
                     armed = False
                     valve.close()
                     log_event("disarm", why="tracking off")
+                    go_rest("tracking off")
                 aimer.want = None if tracking else aimer.want   # first move is precise
                 say("tracking ON" if tracking else "tracking off")
                 log_event("tracking_on" if tracking else "tracking_off")
@@ -785,6 +807,10 @@ def main():
                 say("exposure re-locked (background cleared: press H again)")
     finally:
         valve.shutdown()                                 # valve closed no matter what
+        try:
+            go_rest("quit")
+        except Exception:                                # noqa: BLE001
+            pass
         if rec is not None:
             rec.close()
             print(f"saved {rec.path.name}")
