@@ -130,7 +130,9 @@ DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 30.0, 20.0
 WATCHDOG_S = 0.3                 # main loop silent this long while open -> close
 ARC_STEP_CM = 2.0
 VALVE_DELAY_S = 0.08             # valve opening + water reaching the nozzle (estimate)
-STREAM_MPS = 8.0                 # stream speed guess: flight time = distance / speed
+STREAM_MPS = 3.0                 # effective stream speed: flight time = distance / speed.
+                                 # 8 m/s trailed the balloon (0.57 s lead at 60 cm/s was not
+                                 # enough, 2026-11-29); 3 m/s gives ~1 s total lead at 2-3 m
 PARK_AFTER_LOST_S = 2.0          # park (drain) only if the target stays gone this long
 MATCH_MAX_HALF = 18              # px: template half-size cap for left/right matching (speed)
 MAX_EXPOSURE_US = 10000          # 10 ms: a ball at 3 m/s blurs 3 cm instead of 15 cm at 50 ms
@@ -751,7 +753,7 @@ def main():
                     else "disarmed", 6)
                 log_event("arm" if armed else "disarm")
             elif key in (ord("9"), ord("0")):
-                stream_mps = float(np.clip(stream_mps + (1 if key == ord("0") else -1), 2, 30))
+                stream_mps = float(np.clip(stream_mps + (1 if key == ord("0") else -1), 1, 30))
                 say(f"stream speed {stream_mps:.0f} m/s (lead when armed: +{VALVE_DELAY_S:.2f} s"
                     f" + distance/{stream_mps:.0f})")
                 log_event("stream_speed", stream_mps=stream_mps)
@@ -764,7 +766,7 @@ def main():
                 say(f"lead {'ON' if lead_on else 'OFF'} ({lead_s:.2f} s)")
                 log_event("lead_toggle")
             elif key in (ord("["), ord("]")):
-                lead_s = float(np.clip(lead_s + (0.05 if key == ord("]") else -0.05), 0.0, 1.0))
+                lead_s = float(np.clip(lead_s + (0.05 if key == ord("]") else -0.05), 0.0, 2.0))
                 say(f"lead time {lead_s:.2f} s")
                 log_event("lead_time")
             elif key == ord("n"):
