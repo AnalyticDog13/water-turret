@@ -3,7 +3,8 @@
 FIRE CONTROL (valve on GPIO27). Starts DISARMED, every time. It fires only if ALL are true:
 ARMED (X), tracking (T), target seen this frame, 1-6 m away, and the aim within
 FIRE_TOL_CM of the (arc-corrected, lead) aim point for 2 frames in a row. Then:
-burst 0.3 s, at least 0.4 s closed, at most 5 s open per 10 s (coil heat).
+a CONTINUOUS stream while on target (closes 0.25 s after aim/target is lost),
+at most 10 s in one go (then a 1 s pause) and 20 s open per 30 s (coil heat).
 Stays ARMED with no target in view (arm first, it fires when the target shows up).
 Disarms only on X, SPACE, T (tracking off) or Q. X also switches tracking on. A watchdog thread closes the
 valve if the main loop stalls, and the valve closes on exit/crash.
@@ -119,10 +120,11 @@ VALVE_PIN = 27                   # GPIO27 = physical pin 13 (MOSFET module TRIG)
 FIRE_MIN_MM, FIRE_MAX_MM = 1000, 6000
 FIRE_TOL_CM = 10.0               # aim must be this close to the aim point (balloon ~25 cm wide)
 FIRE_ON_FRAMES = 2               # ...for this many frames in a row
-BURST_S = 0.3
-COOLDOWN_S = 0.4
-MAX_OPEN_S = 1.0                 # hard cap for any single opening
-DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 10.0, 5.0
+HOLD_S = 0.25                    # stream stays open this long after the last on-target frame
+COOLDOWN_S = 0.2                 # minimum closed time between streams
+MAX_STREAM_S = 10.0              # longest continuous stream...
+FORCED_PAUSE_S = 1.0             # ...then this pause
+DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 30.0, 20.0
 WATCHDOG_S = 0.3                 # main loop silent this long while open -> close
 ARC_STEP_CM = 2.0
 VALVE_DELAY_S = 0.08             # valve opening + water reaching the nozzle (estimate)
@@ -336,7 +338,7 @@ class Valve:
         from gpiozero import OutputDevice
         self.dev = OutputDevice(VALVE_PIN, active_high=True, initial_value=False)
         self.lock = threading.Lock()
-        self.is_open, self.open_until, self.closed_at = False, 0.0, 0.0
+        self.is_open, self.open_until, self.closed_at, self.opened_at = False, 0.0, 0.0, 0.0
         self.history = deque()                    # (opened, closes) times
         self.heartbeat, self.alive = time.time(), True
         threading.Thread(target=self._watch, daemon=True).start()
@@ -345,24 +347,33 @@ class Valve:
         self.dev.off()
         if self.is_open:
             self.closed_at = time.time()
+            if self.history:                                  # record the real close time
+                self.history[-1] = (self.history[-1][0], self.closed_at)
         self.is_open = False
 
-    def burst(self, dur):
-        """Open for dur seconds if allowed. Returns (fired, reason)."""
+    def hold(self, dur=HOLD_S):
+        """Keep the stream on: open (if allowed) or extend, until now + dur.
+        Returns (newly_opened, reason_if_refused)."""
         now = time.time()
         with self.lock:
-            if self.is_open:
-                return False, "already open"
-            if now - self.closed_at < COOLDOWN_S:
-                return False, "cooldown"
             while self.history and self.history[0][1] < now - DUTY_WINDOW_S:
                 self.history.popleft()
             used = sum(min(b, now) - max(a, now - DUTY_WINDOW_S) for a, b in self.history)
-            if used + dur > DUTY_MAX_OPEN_S:
+            if used >= DUTY_MAX_OPEN_S:
+                self._close_locked()
                 return False, "duty limit (coil heat)"
-            dur = min(dur, MAX_OPEN_S)
+            if self.is_open:
+                if now - self.opened_at >= MAX_STREAM_S:      # long stream: forced pause
+                    self._close_locked()
+                    self.closed_at = now + FORCED_PAUSE_S - COOLDOWN_S
+                    return False, "max stream length"
+                self.open_until = now + dur
+                self.history[-1] = (self.history[-1][0], self.open_until)
+                return False, ""
+            if now - self.closed_at < COOLDOWN_S:
+                return False, "cooldown"
             self.dev.on()
-            self.is_open, self.open_until = True, now + dur
+            self.is_open, self.opened_at, self.open_until = True, now, now + dur
             self.history.append((now, now + dur))
             return True, ""
 
@@ -641,13 +652,14 @@ def main():
                              and aim_err_cm <= FIRE_TOL_CM)
             on_frames = on_frames + 1 if on_target else 0
             if armed and on_frames >= FIRE_ON_FRAMES:
-                fired, why_not = valve.burst(BURST_S)
-                if fired:
+                fired, why_not = valve.hold()
+                if valve.is_open:
                     last_fire = now
                     fired_since_rest = True
+                if fired:
                     log_event("fire", dist_m=round(float(np.linalg.norm(aim_P)) / 1000, 2),
                               stream_mps=stream_mps,
-                              aim_err_cm=round(aim_err_cm, 1), arc_cm=arc_cm, burst_s=BURST_S)
+                              aim_err_cm=round(aim_err_cm, 1), arc_cm=arc_cm)
 
             ms_proc = (time.perf_counter() - t_loop) * 1000 - ms_grab
             w = aimer.want
