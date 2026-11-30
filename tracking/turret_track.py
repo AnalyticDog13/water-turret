@@ -32,8 +32,6 @@ Keys (click the window first):
     V      start/stop recording the window to tracking/recordings/ (video of exactly
            what's on screen, cropped to the program's view, real-time speed)
     X      ARM / DISARM the water (red ARMED banner). SPACE also disarms.
-    - / =  exposure darker / brighter (x1.5, live). Use when the target looks washed out
-           (too bright: color gone) or too dark. Clears the background (press H again).
     , / .  arc correction -/+ 2 cm (aim higher for the stream's drop), shown on screen
     N      start a new numbered run (to tell test paths apart in the log)
     L      lead (aim ahead of a moving target) on/off;  [ / ]  lead time -/+ 0.05 s
@@ -696,15 +694,6 @@ def main():
                 say("ARMED: will spray when on target (X or SPACE to disarm)" if armed
                     else "disarmed", 6)
                 log_event("arm" if armed else "disarm")
-            elif key in (ord("-"), ord("=")):
-                md = stereo.cams["left"].capture_metadata()
-                exp = float(md["ExposureTime"]) * (1.5 if key == ord("=") else 1 / 1.5)
-                exp = float(np.clip(exp, 500, 66000))
-                for c in stereo.cams.values():
-                    c.set_controls({"AeEnable": False, "ExposureTime": int(exp)})
-                background = None
-                say(f"exposure {exp / 1000:.1f} ms (background cleared: press H again)")
-                log_event("exposure", exposure_us=int(exp))
             elif key in (ord(","), ord(".")):
                 arc_cm = max(0.0, arc_cm + (ARC_STEP_CM if key == ord(".") else -ARC_STEP_CM))
                 say(f"arc correction +{arc_cm:.0f} cm at 3 m")
