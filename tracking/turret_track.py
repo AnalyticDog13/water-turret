@@ -425,9 +425,12 @@ class Aimer:
         if clamped:
             return "target outside the servo range"
         want = np.array([pan, tilt])
-        if self.want is None:            # first command: come from below, precisely
-            self.precise(P)
-            return ""
+        if self.want is None:
+            if self.turret.pan is None:  # very first command ever: one precise move
+                self.precise(P)
+                return ""
+            # (re)acquired: start from where the servos are, no blocking approach move
+            self.want = np.array([self.turret.pan, self.turret.tilt], float)
         delta = want - self.want
         if np.max(np.abs(delta)) < DEADBAND_DEG:
             return ""
