@@ -17,13 +17,13 @@ rpicam-hello --list-cameras        # expect two imx708_wide (ports 0 and 1)
 ```
 
 ## 3. Stereo calibration still valid (quick check, no recalibration)
-Hold the checkerboard at ~3–5 ft in view of both cameras and confirm:
-- **Row alignment** after rectification stays **< ~0.5 px**. (It was 0.29 px at calibration.)
-- **Triangulated square size** stays **≈ 24 mm**.
-
-Tool: a quick `stereo_check` script (TODO: build when first needed). It
-reuses `stereo_calibrate.py`'s checks on a few fresh pairs with the existing calibration.
-If either check fails, recapture pairs (`stereo_capture.py`) and rerun `stereo_calibrate.py`.
+```
+cd ~/projects/water-turret && ~/water-turret-env/bin/python calibration/stereo_check.py
+```
+About 20 s, no checkerboard needed (it matches natural texture). PASS = median row error
+< 0.5 px (0.14 px at the 2026-11-28 calibration). If the checkerboard is in view, it also
+checks the square size (≈ 24 mm). On FAIL, recapture pairs (`stereo_capture.py`) and
+rerun `stereo_calibrate.py`.
 
 Calibration is only valid at **640×480, LensPosition 1.0** (manual focus), with
 the cameras undisturbed. Never change these without recalibrating.
@@ -53,9 +53,17 @@ cd ~/projects/water-turret && ~/water-turret-env/bin/python calibration/stereo_d
 
 ## 6. Laser / turret calibration
 - The turret-to-camera calibration stays valid if the rig is rigid (step 1).
-- A Class 2 (< 1 mW) laser dot is **hard to see in direct sun**. Do laser calibration
-  indoors or in shade, and only re-verify aiming outside.
-- [ ] Spot-check: aim at a known 3D point and confirm the dot lands on it.
+- A Class 2 (< 1 mW) laser dot is **hard to see in direct sun**. Do laser checks in
+  shade or at dusk, against a light matte surface (wall, sheet, cardboard) 1–4 m away.
+- [ ] Aim check (servos move, laser sweeps; keep people out of the path):
+      `calibration/aim_test.py <latest turret_*.json> --per-bin 3`. Indoors after the
+      random-order calibration: median 0.27° (≈1.2 cm at 3.5 m). Under ~0.5° = still valid.
+      Note: its targets are 3D points from the indoor sweep, so outdoors it only works
+      if those surfaces still exist. Otherwise use click-to-aim in `turret_calibrate.py`
+      or `R` on a target in `tracking/turret_track.py`.
+- [ ] If aiming is off: rerun `calibration/auto_sweep.py PAN_LO PAN_HI TILT_LO TILT_HI --n 12`
+      (~6 min, random order) against surfaces at mixed distances, then repeat the check.
+- [ ] Power: the Pi needs a solid 5 V supply. Undervoltage throttles it and can drop camera frames.
 
 ## Safety
 - Servos move only after an explicit user action, within 5–175°.
