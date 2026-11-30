@@ -58,6 +58,9 @@ the command is lowered by that amount to land in the same place.
 Safety: servos move only after R or T. If the target is lost, the turret holds
 still (it never searches). Keep the target on a table or a stick, away from faces.
 
+Options: --max-exposure-us N  (default 10000 for fast balls; e.g. 30000 for a slow balloon
+         or at night, so the target is bright enough to detect)
+
 Run on the Pi desktop:
     cd ~/projects/water-turret && ~/water-turret-env/bin/python tracking/turret_track.py
 """
@@ -443,7 +446,10 @@ def main():
     valve = Valve()                                  # closed; opens only when ARMED and on target
     armed, on_frames, arc_cm, last_fire = False, 0, 0.0, None
     STEREO_Q[0] = stereo.Q
-    lock_exposure(stereo.cams, max_exposure_us=MAX_EXPOSURE_US)
+    max_exp = MAX_EXPOSURE_US                      # --max-exposure-us N: longer for slow targets
+    if "--max-exposure-us" in sys.argv:            # (balloons) or at night, shorter for fast balls
+        max_exp = float(sys.argv[sys.argv.index("--max-exposure-us") + 1])
+    lock_exposure(stereo.cams, max_exposure_us=max_exp)
     aimer = Aimer(turret, model["params"])
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
     color = json.loads(COLOR_FILE.read_text()) if COLOR_FILE.exists() else {}
@@ -774,7 +780,7 @@ def main():
                     log_event("record_stop", file=rec.path.name)
                     rec = None
             elif key == ord("e"):
-                lock_exposure(stereo.cams, max_exposure_us=MAX_EXPOSURE_US)
+                lock_exposure(stereo.cams, max_exposure_us=max_exp)
                 background = None
                 say("exposure re-locked (background cleared: press H again)")
     finally:
