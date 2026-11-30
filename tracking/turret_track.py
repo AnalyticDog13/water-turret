@@ -116,6 +116,8 @@ SHAPE_MAX_ASPECT = 1.8           # bounding box long/short side (allows some mot
 SIZE_TOL = (0.6, 1.7)            # measured radius / expected radius for its distance
 SIZE_SAMPLES = 15                # stereo readings averaged to learn the real size
 PREDICT_GATE_PX = 80
+RED_SAT_MIN = 110                # default-red saturation cutoff (tracker.py uses 170, which cut
+RED_VAL_MIN = 80                 # the balloon in half at night: its median saturation was ~170)
 VALVE_PIN = 27                   # GPIO27 = physical pin 13 (MOSFET module TRIG)
 FIRE_MIN_MM, FIRE_MAX_MM = 1000, 6000
 FIRE_TOL_CM = 10.0               # aim must be this close to the aim point (balloon ~25 cm wide)
@@ -490,6 +492,8 @@ def main():
     lock_exposure(stereo.cams, max_exposure_us=max_exp)
     aimer = Aimer(turret, model["params"])
     trackers = {"left": RedObjectTracker(), "right": RedObjectTracker()}
+    for t in trackers.values():                      # looser red: shape/size/background still gate
+        t.cfg.sat_min, t.cfg.val_min = RED_SAT_MIN, RED_VAL_MIN
     color = json.loads(COLOR_FILE.read_text()) if COLOR_FILE.exists() else {}
     color = color if "samples" in color else {"samples": [], "size_mm": None}
     size_samples = []
