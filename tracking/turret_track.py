@@ -375,7 +375,7 @@ def main():
     trace.writerow(["t", "run", "tracking", "backlash", "found", "X", "Y", "Z",
                     "raw_Z", "want_pan", "want_tilt", "cmd_pan", "cmd_tilt", "fps",
                     "raw_X", "raw_Y", "VX", "VY", "VZ", "lead_on", "lead_s",
-                    "aimX", "aimY", "aimZ", "how", "ms_grab", "ms_proc", "ms_draw"])
+                    "aimX", "aimY", "aimZ", "how", "ms_grab", "ms_proc", "ms_draw", "ms_find"])
     print(f"logging to tracking/logs/track_{stamp}_*")
 
     def target_speed():
@@ -453,8 +453,10 @@ def main():
                 if pp[2] > 100:
                     predict_px = project_left(stereo.Q, pp)
                     predict_d = stereo.f_px * stereo.baseline_mm / pp[2]
+            t_find = time.perf_counter()
             found, why = find_target(views, trackers, stereo.max_disp, background,
                                      color, stereo.f_px, predict_px, fast, predict_d)
+            ms_find = (time.perf_counter() - t_find) * 1000
             if (found and not color.get("size_mm") and why == "template" and kf.x is not None
                     and float(np.linalg.norm(kf.vel)) < SIZE_LEARN_MAX_MM_S):
                 size_samples.append(2 * found[1][2] * found[0][2] / stereo.f_px)
@@ -502,7 +504,7 @@ def main():
                             *(f"{v:.1f}" for v in (kf.vel if kf.vel is not None else [np.nan] * 3)),
                             int(lead_on), f"{lead_s:.2f}",
                             *(f"{v:.1f}" for v in (aim_P if aim_P is not None else [np.nan] * 3)),
-                            why, f"{ms_grab:.1f}", f"{ms_proc:.1f}", f"{ms_draw:.1f}"])
+                            why, f"{ms_grab:.1f}", f"{ms_proc:.1f}", f"{ms_draw:.1f}", f"{ms_find:.1f}"])
             t_draw = time.perf_counter()
             # ---- draw
             L, R = views["left"].copy(), views["right"].copy()

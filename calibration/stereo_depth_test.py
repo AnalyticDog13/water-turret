@@ -114,14 +114,16 @@ def lock_exposure(cams, settle_s=1.5, max_exposure_us=None, max_gain=16.0):
 
 
 BG_DIFF = 30                 # min colour change vs the saved background to count as "new"
-_BG_GROW = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+_BG_GROW = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15))   # rect: ~7x faster than ellipse
+_BG_OPEN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 
 
 def foreground(frame, background):
     """Mask of pixels that changed since the saved background (H key)."""
-    diff = cv2.absdiff(frame, background).max(axis=2)
-    fg = (diff > BG_DIFF).astype(np.uint8) * 255
-    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    b, g, r = cv2.split(cv2.absdiff(frame, background))      # OpenCV ops: ~10x faster
+    diff = cv2.max(cv2.max(b, g), r)                          # than numpy .max(axis=2)
+    _, fg = cv2.threshold(diff, BG_DIFF, 255, cv2.THRESH_BINARY)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, _BG_OPEN)
     return cv2.dilate(fg, _BG_GROW)
 
 
