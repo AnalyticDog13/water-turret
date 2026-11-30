@@ -36,6 +36,8 @@ Keys (click the window first):
     V      start/stop recording the window to tracking/recordings/ (video of exactly
            what's on screen, cropped to the program's view, real-time speed)
     X      ARM / DISARM the water (red ARMED banner). SPACE also disarms.
+    9 / 0  stream speed -/+ 1 m/s (when ARMED the lead adds valve delay + flight time =
+           distance / stream speed; slower stream = more lead). Shown on screen.
     , / .  arc correction -/+ 2 cm (aim higher for the stream's drop), shown on screen
     N      start a new numbered run (to tell test paths apart in the log)
     L      lead (aim ahead of a moving target) on/off;  [ / ]  lead time -/+ 0.05 s
@@ -123,6 +125,9 @@ MAX_OPEN_S = 1.0                 # hard cap for any single opening
 DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 10.0, 5.0
 WATCHDOG_S = 0.3                 # main loop silent this long while open -> close
 ARC_STEP_CM = 2.0
+VALVE_DELAY_S = 0.08             # valve opening + water reaching the nozzle (estimate)
+STREAM_MPS = 8.0                 # stream speed guess: flight time = distance / speed
+PARK_AFTER_LOST_S = 2.0          # park (drain) only if the target stays gone this long
 MATCH_MAX_HALF = 18              # px: template half-size cap for left/right matching (speed)
 MAX_EXPOSURE_US = 10000          # 10 ms: a ball at 3 m/s blurs 3 cm instead of 15 cm at 50 ms
                                  # (gain goes up to compensate; noisier in a dim room)
@@ -450,6 +455,7 @@ def main():
     valve = Valve()                                  # closed; opens only when ARMED and on target
     armed, on_frames, arc_cm, last_fire = False, 0, 0.0, None
     fired_since_rest = False
+    stream_mps = STREAM_MPS
 
     def go_rest(reason, keep_tracking=False):
         """Straight ahead and level (from the calibration), so the nozzle drains forward.
@@ -598,7 +604,10 @@ def main():
                 else:
                     kf.update(P, now)
                 smooth = kf.pos
-                aim_P = kf.lead_point(lead_s) if lead_on else smooth
+                lead_now = lead_s
+                if armed:                                  # water takes time to arrive
+                    lead_now += VALVE_DELAY_S + float(np.linalg.norm(kf.pos)) / 1000 / stream_mps
+                aim_P = kf.lead_point(lead_now) if lead_on else smooth
                 aim_P = with_arc(aim_P, arc_cm)
                 last_seen = now
                 history.append((now, smooth.copy()))
@@ -616,7 +625,8 @@ def main():
             elif tracking and now - last_seen > LOST_HOLD_S:
                 status = f"target LOST: holding still ({why})"
                 valve.close()
-                go_rest("target lost", keep_tracking=True)   # stays armed: fires when it's back
+                if now - last_seen > PARK_AFTER_LOST_S:     # gone for a while: drain-park
+                    go_rest("target lost", keep_tracking=True)   # stays armed for its return
 
             # ---- fire control (only when ARMED)
             valve.update()
@@ -636,6 +646,7 @@ def main():
                     last_fire = now
                     fired_since_rest = True
                     log_event("fire", dist_m=round(float(np.linalg.norm(aim_P)) / 1000, 2),
+                              stream_mps=stream_mps,
                               aim_err_cm=round(aim_err_cm, 1), arc_cm=arc_cm, burst_s=BURST_S)
 
             ms_proc = (time.perf_counter() - t_loop) * 1000 - ms_grab
@@ -689,7 +700,7 @@ def main():
                               (0, 0, 255), -1)
                 cv2.putText(canvas, label, (canvas.shape[1] - 215, 90), cv2.FONT_HERSHEY_SIMPLEX,
                             1.1, (255, 255, 255), 3)
-            cv2.putText(canvas, f"arc +{arc_cm:.0f} cm @3m" + (f"   aim err {aim_err_cm:.0f} cm"
+            cv2.putText(canvas, f"arc +{arc_cm:.0f} cm @3m   stream {stream_mps:.0f} m/s" + (f"   aim err {aim_err_cm:.0f} cm"
                         if aim_err_cm is not None else ""), (10, canvas.shape[0] - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 1)
             cv2.imshow(WINDOW, canvas)
@@ -720,6 +731,11 @@ def main():
                 say("ARMED: will spray when on target (X or SPACE to disarm)" if armed
                     else "disarmed", 6)
                 log_event("arm" if armed else "disarm")
+            elif key in (ord("9"), ord("0")):
+                stream_mps = float(np.clip(stream_mps + (1 if key == ord("0") else -1), 2, 30))
+                say(f"stream speed {stream_mps:.0f} m/s (lead when armed: +{VALVE_DELAY_S:.2f} s"
+                    f" + distance/{stream_mps:.0f})")
+                log_event("stream_speed", stream_mps=stream_mps)
             elif key in (ord(","), ord(".")):
                 arc_cm = max(0.0, arc_cm + (ARC_STEP_CM if key == ord(".") else -ARC_STEP_CM))
                 say(f"arc correction +{arc_cm:.0f} cm at 3 m")
