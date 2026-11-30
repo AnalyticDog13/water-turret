@@ -130,7 +130,7 @@ DUTY_WINDOW_S, DUTY_MAX_OPEN_S = 30.0, 20.0
 WATCHDOG_S = 0.3                 # main loop silent this long while open -> close
 ARC_STEP_CM = 2.0
 VALVE_DELAY_S = 0.08             # valve opening + water reaching the nozzle (estimate)
-STREAM_MPS = 3.0                 # effective stream speed: flight time = distance / speed.
+STREAM_MPS = 4.0                 # effective stream speed: flight time = distance / speed.
                                  # 8 m/s trailed the balloon (0.57 s lead at 60 cm/s was not
                                  # enough, 2026-11-29); 3 m/s gives ~1 s total lead at 2-3 m
 PARK_AFTER_LOST_S = 2.0          # park (drain) only if the target stays gone this long
