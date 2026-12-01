@@ -8,7 +8,7 @@ Known-good calibration data, kept in git so a good state can be restored.
 | `turret_samples_indoor_20261128.json` | The 114 laser samples it was fitted from (load with `turret_calibrate.py --load`, or refit with `turret_model.fit`). |
 
 The stereo calibration that goes with it is `calibration/stereo_calib.npz` / `.json`
-(commit `01ef6ec`, 2026-11-28).
+(commit `b80f81a`, 2026-11-28).
 
 To restore on the Pi (only meaningful if the hardware is back in that state):
 ```
