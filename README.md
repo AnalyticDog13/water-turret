@@ -2,7 +2,7 @@
 
 [![Turret tracking and spraying a moving balloon](docs/media/turret_demo.gif)](docs/media/turret_demo.mp4)
 
-**▶ [Full demo video (MP4, 30 s)](docs/media/turret_demo.mp4)**: the turret tracks a red balloon swinging on a string
+**▶ [Full demo video (MP4, 22 s)](docs/media/turret_demo.mp4)**: the turret tracks a red balloon swinging on a string
 outdoors at night and hits it with water. Left and right camera views are shown side by side. Green circle = detected
 balloon, magenta cross = where the turret is aiming (ahead of the balloon, to account for its motion and the water's
 travel time), small red dot = the aiming laser.
