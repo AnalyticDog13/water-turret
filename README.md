@@ -6,10 +6,14 @@ An autonomous turret that detects and tracks objects flying through the air, pre
 shoots them down with water. Two cameras give it 3D vision, and a pan/tilt turret aims ahead of the target to account
 for its motion and the water's travel time.
 
-**▶ [Full demo video (MP4, 22 s)](docs/media/turret_demo.mp4)**: in this demo the target is a red balloon swinging
+**▶ [Full demo video (MP4, 20 s)](docs/media/turret_demo.mp4)**: in this demo the target is a red balloon swinging
 through the air. The turret tracks it, predicts its next position, aims ahead of it, and fires. Left and right camera
 views are shown side by side. Green circle = detected target, magenta cross = predicted aim point, small red dot = the
 aiming laser.
+
+More footage: [the shot from two outside angles](docs/media/turret_shooting_two_angles.mp4) and
+[an indoor laser calibration check](docs/media/calibration_aim_check.mp4). The full story of the build (plan, timeline,
+wiring, calibration and tradeoffs) is at **[williambsharpe.com/projects/water-turret](https://williambsharpe.com/projects/water-turret)**.
 
 ---
 
