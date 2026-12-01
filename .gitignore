@@ -1,0 +1,31 @@
+# --- Secrets: never commit SSH keys or credentials ---
+id_rsa*
+id_ed25519*
+id_ecdsa*
+*.pem
+*.key
+*.ppk
+.ssh/
+authorized_keys
+known_hosts*
+.env
+
+# --- Python ---
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- Tracker run output ---
+*.csv
+tracker_settings.json
+
+# --- Calibration image captures (large, machine-specific) ---
+calibration/captures/
+
+# --- Tracking run logs (machine-specific) ---
+tracking/logs/
+tracking/models/
+tracking/recordings/
+recordings/
+tracking/target_color.json
